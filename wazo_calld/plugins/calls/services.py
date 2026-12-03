@@ -753,9 +753,25 @@ class CallsService:
         elif not self._toggle_record_allowed(channel):
             raise RecordingUnauthorized(call_id)
 
+        self._start_recording(channel)
+
+    def record_start_after_transfer(self, channel_id: str) -> None:
+        # Asked by the bus on an attended transfer, not by a user: no toggle right
+        channel = self._ari.channels.get(channelId=channel_id)
+        if not channel.json['channelvars'].get('WAZO_TENANT_UUID'):
+            logger.info('not recording channel %s: it has no tenant', channel_id)
+            return
+        self._start_recording(channel)
+
+    def user_records_incoming(
+        self, user_uuid: str, tenant_uuid: str, external: bool
+    ) -> bool:
+        return User(user_uuid, self._confd, tenant_uuid).records_incoming(external)
+
+    def _start_recording(self, channel) -> None:
         recording_uuid = str(uuid.uuid4())
         filename = CALL_RECORDING_FILENAME_TEMPLATE.format(
-            tenant_uuid=channel_variables['WAZO_TENANT_UUID'],
+            tenant_uuid=channel.json['channelvars']['WAZO_TENANT_UUID'],
             recording_uuid=recording_uuid,
         )
 
