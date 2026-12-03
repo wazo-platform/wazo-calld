@@ -526,3 +526,16 @@ class TestAttendedTransferRecording(TestCase):
 
         self.assert_nothing_started()
         self.confd.users.get.assert_not_called()
+
+    def test_one_transferer_variables_as_text_starts_nothing(self):
+        self.add_channels('1794995150.185', '1794995132.180')
+        as_received = events.DIRECT_USER_AS_RECEIVED
+        for header in ('OrigTransfererChanVariable', 'SecondTransfererChanVariable'):
+            self.log.clear()
+            self.replay.reset_mock()
+            event = dict(DIRECT_USER_EVENT, **{header: as_received[header]})
+
+            self.handler._attended_transfer(event)
+
+            self.assert_nothing_started()
+            self.confd.users.get.assert_not_called()
