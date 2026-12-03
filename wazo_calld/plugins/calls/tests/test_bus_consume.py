@@ -224,7 +224,7 @@ def _swap_prefixes(event, first, second):
 
 class TestAttendedTransferRecording(TestCase):
     def setUp(self):
-        self.log = []
+        self.log: list = []
         self.ari = FakeAri(self.log)
         self.amid = FakeAmid(self.log)
         self.confd = Mock()
