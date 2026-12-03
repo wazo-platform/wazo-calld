@@ -758,6 +758,8 @@ class CallsService:
     def record_start_after_transfer(self, channel_id: str) -> None:
         # Asked by the bus on an attended transfer, not by a user: no toggle right
         channel = self._ari.channels.get(channelId=channel_id)
+        # The bus handler checks it too, before confd; kept so no caller writes
+        # a recording outside a tenant's folder
         if not channel.json['channelvars'].get('WAZO_TENANT_UUID'):
             logger.info('not recording channel %s: it has no tenant', channel_id)
             return

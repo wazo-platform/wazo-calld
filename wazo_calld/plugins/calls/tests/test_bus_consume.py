@@ -432,6 +432,35 @@ class TestAttendedTransferRecording(TestCase):
 
         self.assert_one_recording_on('1794995150.185')
 
+    def _swapped_ages_event(self, paused_header):
+        event = dict(
+            DIRECT_USER_EVENT,
+            OrigTransfererUniqueid='1794995133.181',
+            SecondTransfererUniqueid='1794995150.184',
+        )
+        event[paused_header] = dict(event[paused_header], WAZO_RECORDING_PAUSED='1')
+        return event
+
+    def test_paused_caller_call_with_swapped_ages_starts_nothing(self):
+        # the caller's call is now the later one: its transferer is Second
+        self.add_channels('1794995150.185', '1794995132.180')
+
+        self.handler._attended_transfer(
+            self._swapped_ages_event('SecondTransfererChanVariable')
+        )
+
+        self.assert_nothing_started()
+        self.confd.users.get.assert_not_called()
+
+    def test_paused_consultation_call_with_swapped_ages_still_records(self):
+        self.add_channels('1794995150.185', '1794995132.180')
+
+        self.handler._attended_transfer(
+            self._swapped_ages_event('OrigTransfererChanVariable')
+        )
+
+        self.assert_one_recording_on('1794995150.185')
+
     def test_new_user_channel_without_user_uuid_starts_nothing(self):
         new_user, _ = self.add_channels('1794995150.185', '1794995132.180')
         del new_user.json['channelvars']['WAZO_USERUUID']
@@ -534,6 +563,36 @@ class TestAttendedTransferRecording(TestCase):
             self.log.clear()
             self.replay.reset_mock()
             event = dict(DIRECT_USER_EVENT, **{header: as_received[header]})
+
+            self.handler._attended_transfer(event)
+
+            self.assert_nothing_started()
+            self.confd.users.get.assert_not_called()
+
+    def test_event_without_a_channel_id_starts_nothing(self):
+        self.add_channels('1794995150.185', '1794995132.180')
+        headers = (
+            'OrigTransfererUniqueid',
+            'TransfereeUniqueid',
+            'SecondTransfererUniqueid',
+            'TransferTargetUniqueid',
+        )
+        for header in headers:
+            self.log.clear()
+            self.replay.reset_mock()
+            event = {k: v for k, v in DIRECT_USER_EVENT.items() if k != header}
+
+            self.handler._attended_transfer(event)
+
+            self.assert_nothing_started()
+            self.confd.users.get.assert_not_called()
+
+    def test_event_with_a_malformed_transferer_id_starts_nothing(self):
+        self.add_channels('1794995150.185', '1794995132.180')
+        for malformed in ('', '1794995150', '1794995150.x'):
+            self.log.clear()
+            self.replay.reset_mock()
+            event = dict(DIRECT_USER_EVENT, SecondTransfererUniqueid=malformed)
 
             self.handler._attended_transfer(event)
 
