@@ -1,14 +1,23 @@
-# Copyright 2021-2025 The Wazo Authors  (see the AUTHORS file)
+# Copyright 2021-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import uuid
 
 import pytest
-from hamcrest import assert_that, calling, has_entries, has_items, has_properties, not_
+from hamcrest import (
+    assert_that,
+    calling,
+    contains_exactly,
+    has_entries,
+    has_items,
+    has_properties,
+    not_,
+)
 from wazo_calld_client.exceptions import CalldError
 from wazo_test_helpers import until
 from wazo_test_helpers.hamcrest.raises import raises
 
+from .helpers.confd import MockUser
 from .helpers.constants import ENDPOINT_AUTOANSWER, VALID_TENANT
 from .helpers.real_asterisk import RealAsteriskIntegrationTest
 
@@ -1305,6 +1314,57 @@ class TestCallRecord(RealAsteriskIntegrationTest):
         # record channel from same tenant = OK
         user_calld.calls.start_record(channel_id_1)
         user_calld.calls.stop_record(channel_id_1)
+
+    def test_attended_transfer_records_the_new_user(self):
+        user_b_uuid = str(uuid.uuid4())
+        self.confd.set_users(
+            MockUser(
+                uuid=user_b_uuid,
+                tenant_uuid=VALID_TENANT,
+                call_record_incoming_external_enabled=True,
+            )
+        )
+        user_b_channel_id = self.given_call_not_stasis(user_uuid=user_b_uuid)
+        caller_channel_id = self.given_call_not_stasis(
+            variables={'WAZO_USERUUID': '', 'WAZO_CALLORIGIN': 'extern'}
+        )
+        recording_events = self.bus.accumulator(headers={'name': 'recording_started'})
+        transferer = {
+            'WAZO_CALL_RECORD_ACTIVE': '1',
+            'WAZO_RECORDING_PAUSED': '',
+            'WAZO_TENANT_UUID': VALID_TENANT,
+            'WAZO_USERUUID': str(uuid.uuid4()),
+        }
+        staying = {'WAZO_CALL_RECORD_ACTIVE': '', 'WAZO_RECORDING_PAUSED': ''}
+
+        self.bus.send_ami_attended_transfer_event(
+            transferee_id=user_b_channel_id,
+            target_id=caller_channel_id,
+            orig_transferer_id='1794995150.184',
+            second_transferer_id='1794995133.181',
+            chan_variables={
+                'OrigTransfererChanVariable': transferer,
+                'SecondTransfererChanVariable': transferer,
+                'TransfereeChanVariable': staying,
+                'TransferTargetChanVariable': staying,
+            },
+        )
+
+        def recording_started_on_user_b():
+            assert_that(
+                recording_events.accumulate(),
+                contains_exactly(
+                    has_entries(data=has_entries(call_id=user_b_channel_id))
+                ),
+            )
+
+        until.assert_(recording_started_on_user_b, tries=10)
+        assert_that(
+            self.ari.channels.getChannelVar(
+                channelId=user_b_channel_id, variable='WAZO_RECORDING_UUID'
+            )['value'],
+            not_(''),
+        )
 
     def given_call_not_stasis_recorded(
         self, user_uuid=None, variables=None, tenant_uuid=None
