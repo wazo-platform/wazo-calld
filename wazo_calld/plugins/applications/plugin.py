@@ -86,13 +86,15 @@ class Plugin:
             confd_apps_cache,
             moh_cache,
         )
-        confd_is_ready_thread = RetryThread(
-            'wazo-confd', partial(confd_is_ready, confd_client), delays=[1]
-        )
         startup_callback_collector = CallbackCollector()
         next_token_changed_subscribe(startup_callback_collector.new_source())
         ari.client_initialized_subscribe(startup_callback_collector.new_source())
-        confd_is_ready_thread.subscribe(startup_callback_collector.new_source())
+        confd_is_ready_thread = RetryThread(
+            'wazo-confd',
+            partial(confd_is_ready, confd_client),
+            on_success=startup_callback_collector.new_source(),
+            delays=[1],
+        )
         startup_callback_collector.subscribe(stasis.initialize)
 
         confd_apps_cache.created_subscribe(stasis.add_ari_application)

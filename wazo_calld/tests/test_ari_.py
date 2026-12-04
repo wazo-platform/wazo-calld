@@ -54,7 +54,12 @@ class TestCoreARIInitialization(TestCase):
 
             core_ari.init_client()
 
-        RetryThread.assert_called_once_with('ARI', core_ari.client.init, delays=[7])
+        RetryThread.assert_called_once_with(
+            'ARI',
+            core_ari.client.init,
+            on_success=core_ari._publish_client_initialized,
+            delays=[7],
+        )
         RetryThread.return_value.start.assert_called_once_with()
 
     def test_success_publishes_client_initialized_to_every_subscriber(self):

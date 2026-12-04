@@ -20,34 +20,31 @@ def _schedule(delays: Sequence[float]) -> Iterator[float]:
 
 class RetryThread:
     """Runs `task` in a thread named `name` until it returns a truthy value,
-    then calls each subscriber, unless `stop()` came first.
+    then calls `on_success`, unless `stop()` came first.
 
     A falsy return or an exception is retried after the next delay of `delays`
     (`timeout_delays` after a `requests.ReadTimeout`), the last one repeating.
     `stop()` interrupts a wait, not a task call in flight; a success that ends
-    after `stop()` calls no subscriber.
-    Subscribe before `start()`: the list is not locked.
+    after `stop()` does not call `on_success`.
     """
 
     def __init__(
         self,
         name: str,
         task: Callable[[], Any],
+        on_success: Callable[[], Any],
         delays: Sequence[float],
         timeout_delays: Sequence[float] | None = None,
     ):
         self.name = name
         self._task = task
+        self._on_success = on_success
         self._delays = _schedule(delays)
         self._timeout_delays = _schedule(
             delays if timeout_delays is None else timeout_delays
         )
         self._stop_event = Event()
-        self._subscribers: list[Callable[[], Any]] = []
         self._thread: Thread | None = None
-
-    def subscribe(self, callback: Callable[[], Any]) -> None:
-        self._subscribers.append(callback)
 
     def start(self) -> None:
         if self._thread is not None:
@@ -67,11 +64,10 @@ class RetryThread:
                 break
         if self._stop_event.is_set():
             return
-        for subscriber in self._subscribers:
-            try:
-                subscriber()
-            except Exception:
-                logger.exception('%s: a subscriber failed', self.name)
+        try:
+            self._on_success()
+        except Exception:
+            logger.exception('%s: on_success failed', self.name)
 
     def _attempt(self) -> bool:
         try:

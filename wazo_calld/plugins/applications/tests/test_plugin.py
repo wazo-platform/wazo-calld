@@ -33,11 +33,11 @@ class TestPluginWaitsForConfd(TestCase):
 
         (name, task), kwargs = RetryThread.call_args
         assert_that(name, equal_to('wazo-confd'))
-        assert_that(kwargs, equal_to({'delays': [1]}))
+        assert_that(kwargs.keys(), equal_to({'on_success', 'delays'}))
+        assert_that(kwargs['delays'], equal_to([1]))
         assert_that(task.func, equal_to(confd_is_ready))
         assert_that(task.args, equal_to((ConfdClient.return_value,)))
         thread = RetryThread.return_value
-        thread.subscribe.assert_called_once()
         thread.start.assert_called_once_with()
         thread.stop.assert_not_called()
 

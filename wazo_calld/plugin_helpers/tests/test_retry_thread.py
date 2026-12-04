@@ -5,7 +5,7 @@ import logging
 import threading
 import time
 from unittest import TestCase
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 import requests
 from hamcrest import (
@@ -84,7 +84,9 @@ def run_to_end(retry_thread):
 class TestRetryThreadDelays(RecordedStopEventTestCase):
     def test_repeated_errors_follow_delays_and_repeat_the_last(self):
         task = Outcomes(*[Exception('down')] * 6, True)
-        retry_thread = RetryThread('svc', task, delays=[2, 4, 8, 16, 32])
+        retry_thread = RetryThread(
+            'svc', task, on_success=Mock(), delays=[2, 4, 8, 16, 32]
+        )
 
         run_to_end(retry_thread)
 
@@ -96,6 +98,7 @@ class TestRetryThreadDelays(RecordedStopEventTestCase):
         retry_thread = RetryThread(
             'svc',
             task,
+            on_success=Mock(),
             delays=[1],
             timeout_delays=[30, 60, 120],
         )
@@ -106,7 +109,7 @@ class TestRetryThreadDelays(RecordedStopEventTestCase):
 
     def test_read_timeouts_follow_delays_without_timeout_delays(self):
         task = Outcomes(*[requests.ReadTimeout('slow')] * 4, True)
-        retry_thread = RetryThread('svc', task, delays=[1])
+        retry_thread = RetryThread('svc', task, on_success=Mock(), delays=[1])
 
         run_to_end(retry_thread)
 
@@ -123,6 +126,7 @@ class TestRetryThreadDelays(RecordedStopEventTestCase):
         retry_thread = RetryThread(
             'svc',
             task,
+            on_success=Mock(),
             delays=[1, 2, 3],
             timeout_delays=[30, 60],
         )
@@ -133,7 +137,7 @@ class TestRetryThreadDelays(RecordedStopEventTestCase):
 
     def test_a_falsy_return_is_retried_with_the_next_delay(self):
         task = Outcomes(False, None, Exception('down'), True)
-        retry_thread = RetryThread('svc', task, delays=[5, 6, 7])
+        retry_thread = RetryThread('svc', task, on_success=Mock(), delays=[5, 6, 7])
 
         run_to_end(retry_thread)
 
@@ -142,31 +146,24 @@ class TestRetryThreadDelays(RecordedStopEventTestCase):
 
 
 class TestRetryThreadSuccess(RecordedStopEventTestCase):
-    def test_success_calls_each_subscriber_once_in_order_and_never_the_task_again(
-        self,
-    ):
+    def test_success_calls_on_success_once_and_never_the_task_again(self):
         task = Outcomes(Exception('down'), 'ready')
-        order = Mock()
-        retry_thread = RetryThread('svc', task, delays=[1])
-        retry_thread.subscribe(order.first)
-        retry_thread.subscribe(order.second)
+        on_success = Mock()
+        retry_thread = RetryThread('svc', task, on_success=on_success, delays=[1])
 
         run_to_end(retry_thread)
 
         assert_that(task.calls, equal_to(2))
-        assert_that(order.mock_calls, contains_exactly(call.first(), call.second()))
+        on_success.assert_called_once_with()
 
-    def test_a_subscriber_that_raises_is_logged_and_the_next_one_is_called(self):
+    def test_an_on_success_that_raises_is_logged(self):
         task = Outcomes(True)
-        second = Mock()
-        retry_thread = RetryThread('svc', task, delays=[1])
-        retry_thread.subscribe(Mock(side_effect=RuntimeError('boom')))
-        retry_thread.subscribe(second)
+        on_success = Mock(side_effect=RuntimeError('boom'))
+        retry_thread = RetryThread('svc', task, on_success=on_success, delays=[1])
 
         with self.assertLogs(LOGGER, level='ERROR') as logs:
             run_to_end(retry_thread)
 
-        second.assert_called_once_with()
         assert_that(len(logs.records), equal_to(1))
         exc_info = logs.records[0].exc_info
         assert exc_info is not None
@@ -176,7 +173,9 @@ class TestRetryThreadSuccess(RecordedStopEventTestCase):
 class TestRetryThreadLogs(RecordedStopEventTestCase):
     def test_each_retry_logs_one_warning_naming_the_delay(self):
         task = Outcomes(False, Exception('down'), True)
-        retry_thread = RetryThread('wazo-confd', task, delays=[1, 30])
+        retry_thread = RetryThread(
+            'wazo-confd', task, on_success=Mock(), delays=[1, 30]
+        )
 
         with self.assertLogs(LOGGER, level='WARNING') as logs:
             run_to_end(retry_thread)
@@ -195,7 +194,7 @@ class TestRetryThreadLogs(RecordedStopEventTestCase):
 
     def test_an_exception_also_logs_one_debug_record_with_exc_info(self):
         task = Outcomes(False, ValueError('bad answer'), True)
-        retry_thread = RetryThread('svc', task, delays=[1])
+        retry_thread = RetryThread('svc', task, on_success=Mock(), delays=[1])
 
         with self.assertLogs(LOGGER, level='DEBUG') as logs:
             run_to_end(retry_thread)
@@ -221,7 +220,7 @@ class TestRetryThreadStop(TestCase):
         logging.getLogger(LOGGER).addHandler(handler)
         self.addCleanup(logging.getLogger(LOGGER).removeHandler, handler)
         task = Mock(side_effect=Exception('down'))
-        retry_thread = RetryThread('svc', task, delays=[60])
+        retry_thread = RetryThread('svc', task, on_success=Mock(), delays=[60])
         retry_thread.start()
         self.addCleanup(retry_thread.stop)
         assert warned.wait(timeout=5), 'no retry was scheduled'
@@ -235,7 +234,7 @@ class TestRetryThreadStop(TestCase):
         assert_that(thread_of(retry_thread).is_alive(), equal_to(False))
         assert_that(task.call_count, equal_to(1))
 
-    def test_a_task_succeeding_after_stop_calls_no_subscriber(self):
+    def test_a_task_succeeding_after_stop_does_not_call_on_success(self):
         entered, release = threading.Event(), threading.Event()
 
         def task():
@@ -243,9 +242,8 @@ class TestRetryThreadStop(TestCase):
             release.wait(timeout=5)
             return True
 
-        subscriber = Mock()
-        retry_thread = RetryThread('svc', task, delays=[60])
-        retry_thread.subscribe(subscriber)
+        on_success = Mock()
+        retry_thread = RetryThread('svc', task, on_success=on_success, delays=[60])
         retry_thread.start()
         self.addCleanup(release.set)
         assert entered.wait(timeout=5)
@@ -257,7 +255,7 @@ class TestRetryThreadStop(TestCase):
         stopper.join(timeout=5)
 
         assert_that(stopper.is_alive(), equal_to(False))
-        subscriber.assert_not_called()
+        on_success.assert_not_called()
 
     def test_a_task_failing_while_stop_is_set_ends_without_a_wait(self):
         stop_event = RecordingEvent()
@@ -266,18 +264,17 @@ class TestRetryThreadStop(TestCase):
             stop_event.set()
             return False
 
-        subscriber = Mock()
+        on_success = Mock()
         with patch(f'{MODULE}.Event', return_value=stop_event):
-            retry_thread = RetryThread('svc', task, delays=[60])
-        retry_thread.subscribe(subscriber)
+            retry_thread = RetryThread('svc', task, on_success=on_success, delays=[60])
 
         run_to_end(retry_thread)
 
         assert_that(stop_event.waits, empty())
-        subscriber.assert_not_called()
+        on_success.assert_not_called()
 
     def test_stop_on_a_thread_never_started_returns_at_once(self):
-        retry_thread = RetryThread('svc', Mock(), delays=[60])
+        retry_thread = RetryThread('svc', Mock(), on_success=Mock(), delays=[60])
 
         started = time.monotonic()
         retry_thread.stop()
@@ -285,7 +282,9 @@ class TestRetryThreadStop(TestCase):
         assert_that(time.monotonic() - started, less_than(1))
 
     def test_stop_twice_is_harmless(self):
-        retry_thread = RetryThread('svc', Mock(return_value=True), delays=[60])
+        retry_thread = RetryThread(
+            'svc', Mock(return_value=True), on_success=Mock(), delays=[60]
+        )
         retry_thread.start()
 
         retry_thread.stop()
@@ -296,14 +295,18 @@ class TestRetryThreadStop(TestCase):
 
 class TestRetryThreadContract(TestCase):
     def test_start_twice_raises(self):
-        retry_thread = RetryThread('svc', Mock(return_value=True), delays=[1])
+        retry_thread = RetryThread(
+            'svc', Mock(return_value=True), on_success=Mock(), delays=[1]
+        )
         retry_thread.start()
         self.addCleanup(retry_thread.stop)
 
         assert_that(calling(retry_thread.start), raises(RuntimeError))
 
     def test_the_thread_is_named_and_not_daemon(self):
-        retry_thread = RetryThread('ARI', Mock(return_value=True), delays=[1])
+        retry_thread = RetryThread(
+            'ARI', Mock(return_value=True), on_success=Mock(), delays=[1]
+        )
         retry_thread.start()
         retry_thread.stop()
 

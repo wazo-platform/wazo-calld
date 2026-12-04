@@ -255,9 +255,11 @@ class CoreARI:
         self._bus_consumer = bus_consumer
         self.client = ARIClientProxy(**config['connection'])
         self._initialization_thread = RetryThread(
-            'ARI', self.client.init, delays=[config['startup_connection_delay']]
+            'ARI',
+            self.client.init,
+            on_success=self._publish_client_initialized,
+            delays=[config['startup_connection_delay']],
         )
-        self._initialization_thread.subscribe(self._publish_client_initialized)
 
     def init_client(self):
         self._subscribe_to_bus_events()

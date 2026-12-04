@@ -58,9 +58,11 @@ class TestConfdIsReadyRetried(TestCase):
             'wazo_calld.plugin_helpers.retry_thread.Event', return_value=stop_event
         ):
             thread = RetryThread(
-                'wazo-confd', partial(confd_is_ready, confd_client), delays=[1]
+                'wazo-confd',
+                partial(confd_is_ready, confd_client),
+                on_success=ready,
+                delays=[1],
             )
-        thread.subscribe(ready)
 
         thread.start()
         assert thread._thread is not None
