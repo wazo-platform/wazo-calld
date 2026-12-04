@@ -186,7 +186,7 @@ class TestRetryThreadLogs(RecordedStopEventTestCase):
         exc_info = debug[0].exc_info
         assert exc_info is not None
         assert_that(exc_info[0], equal_to(ValueError))
-        assert_that(debug[0].getMessage(), equal_to('svc: ValueError: bad answer'))
+        assert_that(debug[0].getMessage(), equal_to('svc: attempt failed'))
 
 
 class TestRetryThreadStop(TestCase):

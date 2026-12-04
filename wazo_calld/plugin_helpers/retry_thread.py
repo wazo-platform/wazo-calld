@@ -66,9 +66,13 @@ class RetryThread:
             self._thread.join()
 
     def _run(self) -> None:
-        while not self._stop_event.is_set():
-            if self._attempt():
-                break
+        while not self._attempt():
+            if self._stop_event.is_set():
+                return
+            delay = next(self._delays)
+            logger.warning('%s not ready, retrying in %g seconds...', self.name, delay)
+            if self._stop_event.wait(delay):
+                return
         if self._stop_event.is_set():
             return
         try:
@@ -78,22 +82,7 @@ class RetryThread:
 
     def _attempt(self) -> bool:
         try:
-            if self._task():
-                return True
-        except Exception as e:
-            self._log_exception(e)
-        if self._stop_event.is_set():
+            return bool(self._task())
+        except Exception:
+            logger.debug('%s: attempt failed', self.name, exc_info=True)
             return False
-        delay = next(self._delays)
-        logger.warning('%s not ready, retrying in %g seconds...', self.name, delay)
-        self._stop_event.wait(delay)
-        return False
-
-    def _log_exception(self, exception: Exception) -> None:
-        logger.debug(
-            '%s: %s: %s',
-            self.name,
-            type(exception).__name__,
-            exception,
-            exc_info=exception,
-        )
