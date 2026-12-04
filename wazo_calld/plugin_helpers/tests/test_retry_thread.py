@@ -4,10 +4,10 @@
 import logging
 import threading
 import time
+from itertools import count
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-import requests
 from hamcrest import (
     assert_that,
     calling,
@@ -93,47 +93,29 @@ class TestRetryThreadDelays(RecordedStopEventTestCase):
         assert_that(self.stop_event.waits, equal_to([2, 4, 8, 16, 32, 32]))
         assert_that(task.calls, equal_to(7))
 
-    def test_read_timeouts_follow_timeout_delays(self):
-        task = Outcomes(*[requests.ReadTimeout('slow')] * 4, True)
+    def test_an_endless_iterator_is_followed_as_is(self):
+        task = Outcomes(*[Exception('down')] * 4, True)
         retry_thread = RetryThread(
-            'svc',
-            task,
-            on_success=Mock(),
-            delays=[1],
-            timeout_delays=[30, 60, 120],
+            'svc', task, on_success=Mock(), delays=(n * 10 for n in count(1))
         )
 
         run_to_end(retry_thread)
 
-        assert_that(self.stop_event.waits, equal_to([30, 60, 120, 120]))
+        assert_that(self.stop_event.waits, equal_to([10, 20, 30, 40]))
 
-    def test_read_timeouts_follow_delays_without_timeout_delays(self):
-        task = Outcomes(*[requests.ReadTimeout('slow')] * 4, True)
-        retry_thread = RetryThread('svc', task, on_success=Mock(), delays=[1])
-
-        run_to_end(retry_thread)
-
-        assert_that(self.stop_event.waits, equal_to([1, 1, 1, 1]))
-
-    def test_each_schedule_keeps_its_own_counter(self):
-        task = Outcomes(
-            Exception('down'),
-            Exception('down'),
-            requests.ReadTimeout('slow'),
-            Exception('down'),
-            True,
-        )
-        retry_thread = RetryThread(
-            'svc',
-            task,
-            on_success=Mock(),
-            delays=[1, 2, 3],
-            timeout_delays=[30, 60],
-        )
+    def test_a_finite_iterator_repeats_its_last_delay(self):
+        task = Outcomes(*[Exception('down')] * 4, True)
+        retry_thread = RetryThread('svc', task, on_success=Mock(), delays=iter([3, 5]))
 
         run_to_end(retry_thread)
 
-        assert_that(self.stop_event.waits, equal_to([1, 2, 30, 3]))
+        assert_that(self.stop_event.waits, equal_to([3, 5, 5, 5]))
+
+    def test_empty_delays_raise_at_construction(self):
+        assert_that(
+            calling(RetryThread).with_args('svc', Mock(), Mock(), delays=[]),
+            raises(ValueError),
+        )
 
     def test_a_falsy_return_is_retried_with_the_next_delay(self):
         task = Outcomes(False, None, Exception('down'), True)

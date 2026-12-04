@@ -4,26 +4,37 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator, Sequence
-from itertools import chain, repeat
+from collections.abc import Callable, Iterable, Iterator
+from itertools import repeat
 from threading import Event, Thread
 from typing import Any
-
-import requests
 
 logger = logging.getLogger(__name__)
 
 
-def _schedule(delays: Sequence[float]) -> Iterator[float]:
-    return chain(delays, repeat(delays[-1]))
+def _schedule(delays: Iterable[float]) -> Iterator[float]:
+    remaining = iter(delays)
+    try:
+        first = next(remaining)
+    except StopIteration:
+        raise ValueError('delays must not be empty') from None
+    return _repeat_last(first, remaining)
+
+
+def _repeat_last(first: float, remaining: Iterator[float]) -> Iterator[float]:
+    delay = first
+    yield delay
+    for delay in remaining:
+        yield delay
+    yield from repeat(delay)
 
 
 class RetryThread:
     """Runs `task` in a thread named `name` until it returns a truthy value,
     then calls `on_success`, unless `stop()` came first.
 
-    A falsy return or an exception is retried after the next delay of `delays`
-    (`timeout_delays` after a `requests.ReadTimeout`), the last one repeating.
+    A falsy return or an exception is retried after the next delay of `delays`;
+    once a finite `delays` runs out, its last delay repeats.
     `stop()` interrupts a wait, not a task call in flight; a success that ends
     after `stop()` does not call `on_success`.
     """
@@ -33,16 +44,12 @@ class RetryThread:
         name: str,
         task: Callable[[], Any],
         on_success: Callable[[], Any],
-        delays: Sequence[float],
-        timeout_delays: Sequence[float] | None = None,
+        delays: Iterable[float],
     ):
         self.name = name
         self._task = task
         self._on_success = on_success
         self._delays = _schedule(delays)
-        self._timeout_delays = _schedule(
-            delays if timeout_delays is None else timeout_delays
-        )
         self._stop_event = Event()
         self._thread: Thread | None = None
 
@@ -73,15 +80,11 @@ class RetryThread:
         try:
             if self._task():
                 return True
-            delay = next(self._delays)
-        except requests.ReadTimeout as e:
-            self._log_exception(e)
-            delay = next(self._timeout_delays)
         except Exception as e:
             self._log_exception(e)
-            delay = next(self._delays)
         if self._stop_event.is_set():
             return False
+        delay = next(self._delays)
         logger.warning('%s not ready, retrying in %g seconds...', self.name, delay)
         self._stop_event.wait(delay)
         return False
