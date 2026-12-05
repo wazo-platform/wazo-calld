@@ -1,14 +1,27 @@
 # Copyright 2017-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import uuid
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from ari.exceptions import ARINotFound
-from hamcrest import assert_that, calling, equal_to, is_, raises
+from hamcrest import (
+    assert_that,
+    calling,
+    contains_exactly,
+    equal_to,
+    has_entries,
+    has_length,
+    is_,
+    raises,
+)
+
+from wazo_calld.plugin_helpers.exceptions import WazoAmidError
 
 from ..exceptions import NoSuchCall
 from ..services import CallsService
+from .fake_stack import FakeAmid, FakeAri
 
 
 def _make_local_group_callee_channel(match_uuid):
@@ -750,3 +763,107 @@ class TestMakeCallFromChannel(TestCase):
         assert_that(call.bridges, equal_to([]))
         assert_that(call.talking_to, equal_to({}))
         self.ari.bridges.list.assert_called_once_with()
+
+
+class TestRecordStartAfterTransfer(TestCase):
+    def setUp(self) -> None:
+        self.log: list = []
+        self.ari = FakeAri(self.log)
+        self.amid = FakeAmid(self.log)
+        self.confd = Mock()
+        self.services = CallsService(
+            self.amid, Mock(), self.ari, self.confd, Mock(), Mock(), Mock()
+        )
+        self.channel = self.ari.add_channel(
+            '1794995150.185',
+            {'WAZO_TENANT_UUID': 'tenant-1', 'WAZO_CALL_RECORD_ACTIVE': ''},
+        )
+
+    def test_starts_one_recording_and_plays_the_announcement(self) -> None:
+        self.services.record_start_after_transfer('1794995150.185')
+
+        recording_uuid = self.channel.variables['WAZO_RECORDING_UUID']
+        assert_that(
+            self.log,
+            contains_exactly(
+                (
+                    'setvar',
+                    '1794995150.185',
+                    'WAZO_RECORDING_UUID',
+                    recording_uuid,
+                ),
+                (
+                    'action',
+                    'MixMonitor',
+                    {
+                        'Channel': '1794995150.185',
+                        'File': '/var/lib/wazo/sounds/tenants/tenant-1/monitor/'
+                        f'{recording_uuid}.wav',
+                    },
+                ),
+                contains_exactly(
+                    'action',
+                    'Originate',
+                    has_entries(
+                        Data='beep',
+                        Variable='WAZO_PLAYBACK_CHANNEL=1794995150.185',
+                    ),
+                ),
+            ),
+        )
+        assert_that(str(uuid.UUID(recording_uuid)), equal_to(recording_uuid))
+
+    def test_plays_the_configured_start_sound(self) -> None:
+        self.channel.variables['WAZO_RECORDING_START_SOUND'] = 'custom-sound'
+
+        self.services.record_start_after_transfer('1794995150.185')
+
+        assert_that(
+            self.amid.actions('Originate'),
+            contains_exactly(has_entries(Data='custom-sound')),
+        )
+
+    def test_checks_no_toggle_right(self) -> None:
+        self.channel.json['channelvars']['WAZO_USER_DTMF_RECORD_TOGGLE_ENABLED'] = '0'
+
+        self.services.record_start_after_transfer('1794995150.185')
+
+        assert_that(self.amid.actions('MixMonitor'), has_length(1))
+
+    def test_channel_without_tenant_starts_nothing(self) -> None:
+        self.channel.json['channelvars']['WAZO_TENANT_UUID'] = ''
+
+        self.services.record_start_after_transfer('1794995150.185')
+
+        assert_that(self.log, equal_to([]))
+
+    def test_gone_channel_raises_not_found(self) -> None:
+        assert_that(
+            calling(self.services.record_start_after_transfer).with_args('gone'),
+            raises(ARINotFound),
+        )
+        assert_that(self.log, equal_to([]))
+
+    def test_failed_mix_monitor_raises_and_plays_nothing(self) -> None:
+        self.amid.failing.add('MixMonitor')
+
+        assert_that(
+            calling(self.services.record_start_after_transfer).with_args(
+                '1794995150.185'
+            ),
+            raises(WazoAmidError),
+        )
+        assert_that(self.amid.actions('Originate'), equal_to([]))
+
+    def test_user_records_incoming_reads_the_user_in_its_tenant(self) -> None:
+        self.confd.users.get.return_value = {
+            'call_record_incoming_internal_enabled': False,
+            'call_record_incoming_external_enabled': True,
+        }
+
+        result = self.services.user_records_incoming(
+            'user-b', 'tenant-1', external=True
+        )
+
+        assert_that(result, equal_to(True))
+        self.confd.users.get.assert_called_once_with('user-b', tenant_uuid='tenant-1')

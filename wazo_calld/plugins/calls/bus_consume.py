@@ -6,6 +6,7 @@ import threading
 import time
 
 from ari.exceptions import ARINotFound
+from requests import HTTPError
 from wazo_bus.collectd.channels import (
     ChannelCreatedCollectdEvent,
     ChannelEndedCollectdEvent,
@@ -13,7 +14,11 @@ from wazo_bus.collectd.channels import (
 
 from wazo_calld.plugin_helpers import ami, recording
 from wazo_calld.plugin_helpers.ari_ import Channel, set_channel_id_var_sync
-from wazo_calld.plugin_helpers.exceptions import WazoAmidError
+from wazo_calld.plugin_helpers.exceptions import (
+    InvalidUserUUID,
+    WazoAmidError,
+    WazoConfdUnreachable,
+)
 
 from .call import Call
 from .dnd_synchronizer import NOT_A_GROUP_MEMBER, group_member_interface
@@ -22,6 +27,12 @@ from .exceptions import NoSuchCall
 logger = logging.getLogger(__name__)
 
 DND_SYNCHRONIZATION_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 64, 128, 256)
+
+
+def _uniqueid_order(uniqueid):
+    # '1794995150.99' is older than '1794995150.184'
+    seconds, sequence = uniqueid.split('.')
+    return int(seconds), int(sequence)
 
 
 class CallsBusEventHandler:
@@ -379,6 +390,94 @@ class CallsBusEventHandler:
                 event.get('TransferTargetUniqueid'),
             ],
         )
+        try:
+            self._record_after_attended_transfer(event)
+        except (
+            ARINotFound,
+            InvalidUserUUID,
+            WazoConfdUnreachable,
+            HTTPError,
+            WazoAmidError,
+        ) as e:
+            logger.error(
+                'no recording started after the attended transfer of %s: %s',
+                event.get('TransfereeUniqueid'),
+                e,
+            )
+
+    def _record_after_attended_transfer(self, event):
+        orig_variables = event.get('OrigTransfererChanVariable')
+        second_variables = event.get('SecondTransfererChanVariable')
+        if not isinstance(orig_variables, dict) or not isinstance(
+            second_variables, dict
+        ):
+            logger.debug('attended transfer without the transferers variables')
+            return
+
+        # Each transferer is bridged with the party that stays on its call
+        try:
+            calls = sorted(
+                [
+                    (
+                        event['OrigTransfererUniqueid'],
+                        orig_variables,
+                        event['TransfereeUniqueid'],
+                    ),
+                    (
+                        event['SecondTransfererUniqueid'],
+                        second_variables,
+                        event['TransferTargetUniqueid'],
+                    ),
+                ],
+                key=lambda call: _uniqueid_order(call[0]),
+            )
+        except (KeyError, ValueError):
+            logger.debug('attended transfer without its channel ids: nothing to record')
+            return
+        (_, earlier_variables, earlier_party), (_, later_variables, later_party) = calls
+        earlier = self.ari.channels.get(channelId=earlier_party)
+        later = self.ari.channels.get(channelId=later_party)
+
+        # The new user is the party of the latest call, the consultation
+        if later.json['channelvars'].get('WAZO_USERUUID'):
+            new_user, caller, caller_call_variables = later, earlier, earlier_variables
+        elif earlier.json['channelvars'].get('WAZO_USERUUID'):
+            new_user, caller, caller_call_variables = earlier, later, later_variables
+        else:
+            logger.debug('attended transfer to no user: nothing to record')
+            return
+
+        if caller_call_variables.get('WAZO_RECORDING_PAUSED') == '1':
+            logger.debug('attended transfer of a paused recording: not restarted')
+            return
+        if any(
+            channel.json['channelvars'].get('WAZO_CALL_RECORD_ACTIVE') == '1'
+            for channel in (new_user, caller)
+        ):
+            return
+
+        new_user_variables = new_user.json['channelvars']
+        tenant_uuid = new_user_variables.get('WAZO_TENANT_UUID')
+        if not tenant_uuid:
+            logger.info('not recording channel %s: it has no tenant', new_user.id)
+            return
+
+        try:
+            origin = self.ari.channels.getChannelVar(
+                channelId=caller.id, variable='WAZO_CALLORIGIN'
+            )['value']
+        except ARINotFound:
+            origin = 'intern'  # the dialplan's default
+
+        if not self.services.user_records_incoming(
+            new_user_variables['WAZO_USERUUID'],
+            tenant_uuid,
+            external=origin != 'intern',
+        ):
+            return
+
+        logger.info('recording channel %s after an attended transfer', new_user.id)
+        self.services.record_start_after_transfer(new_user.id)
 
     def _mix_monitor_stop(self, event):
         channel_id = event['Uniqueid']
