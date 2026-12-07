@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import time
 
 from flask import Flask, Response, jsonify, make_response, request
 from flask_sock import Sock
@@ -15,6 +16,7 @@ _EMPTY_RESPONSES: dict[str, dict | list] = {
     'amqp': {},
     'applications': {},
     'bridges': {},
+    'channel_variable_delays': {},
     'channel_variables': {},
     'channels': {},
     'endpoints': [],
@@ -202,6 +204,9 @@ def get_endpoint(tech: str, resource: str) -> Response | tuple[str, int]:
 @app.route('/ari/channels/<channel_id>/variable', methods=['GET'])
 def channel_variable(channel_id: str) -> Response | tuple[str, int]:
     variable = request.args['variable']
+    delay = _responses['channel_variable_delays'].get(channel_id, {}).get(variable)
+    if delay:
+        time.sleep(delay)
     if channel_id not in _responses['channel_variables']:
         return '', 404
     if variable not in _responses['channel_variables'][channel_id]:
