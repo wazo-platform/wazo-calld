@@ -381,19 +381,16 @@ class Channel:
 
     def sip_call_id_unsafe(self):
         '''This method expects a SIP channel'''
-        # WAZO_SIP_CALL_ID is a copy of the immutable SIP Call-ID, set at
-        # channel creation; reading it from the snapshot avoids evaluating
-        # CHANNEL(pjsip,call-id) over HTTP. Without a snapshot it is not
-        # consulted at all: the live source of truth is the pjsip read.
-        if self._snapshot is not None:
+        # The channel snapshot protocol_id is the SIP Call-ID. Unlike
+        # CHANNEL(pjsip,call-id), reading it does not wait on the PJSIP session
+        # serializer, which a res_pjsip reload can block for minutes.
+        snapshot = self._snapshot
+        if snapshot is None:
             try:
-                return self.get_var('WAZO_SIP_CALL_ID')
+                snapshot = self._ari.channels.get(channelId=self.id).json
             except ARINotFound:
-                pass
-        try:
-            return self.get_var('CHANNEL(pjsip,call-id)')
-        except ARINotFound:
-            return
+                return
+        return snapshot.get('protocol_id') or None
 
     def line_id(self):
         try:

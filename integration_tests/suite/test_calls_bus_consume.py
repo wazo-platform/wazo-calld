@@ -45,6 +45,7 @@ class TestBusConsume(IntegrationTest):
                 id=call_id,
                 connected_line_number='',
                 channelvars={'CHANNEL(videonativeformat)': '(vp8)'},
+                protocol_id='a-sip-call-id',
             )
         )
         self.ari.set_channel_variable(
@@ -53,7 +54,6 @@ class TestBusConsume(IntegrationTest):
                     'WAZO_ENTRY_EXTEN': '*10',
                     'WAZO_TENANT_UUID': VALID_TENANT,
                     'CHANNEL(channeltype)': 'PJSIP',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'WAZO_CALL_DIRECTION': 'inbound',
                 },
             }
