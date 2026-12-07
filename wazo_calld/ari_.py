@@ -96,8 +96,9 @@ class CachingRepository:
 
     def __init__(self, repository):
         self._repository = repository
-        self._variable_cache = {}
+        self._variable_cache: dict[str, dict[str, dict]] = {}
         self._variable_cache_lock = threading.Lock()
+        self._channel_locks: dict[str, threading.Lock] = {}
         self._last_cache_cleanup = time.time()
 
     def getChannelVar(self, channelId, variable, no_cache=False):
@@ -122,10 +123,9 @@ class CachingRepository:
         if self._last_cache_cleanup > threshold:
             return
 
-        to_remove = set()
-        for call_id in self._variable_cache.keys():
-            if float(call_id) < threshold:
-                to_remove.add(call_id)
+        with self._variable_cache_lock:
+            call_ids = set(self._variable_cache) | set(self._channel_locks)
+        to_remove = {call_id for call_id in call_ids if float(call_id) < threshold}
 
         logger.debug('Removing %s calls from the cache', len(to_remove))
         for call_id in to_remove:
@@ -137,6 +137,11 @@ class CachingRepository:
         logger.debug('removing channel %s variable cache', channel_id)
         with self._variable_cache_lock:
             self._variable_cache.pop(channel_id, None)
+            self._channel_locks.pop(channel_id, None)
+
+    def _channel_lock(self, channel_id: str) -> threading.Lock:
+        with self._variable_cache_lock:
+            return self._channel_locks.setdefault(channel_id, threading.Lock())
 
     def _get_or_fetch_cached_variable(self, fn, channel_id, variable):
         value = self._get_cached_variable(channel_id, variable)
@@ -144,7 +149,8 @@ class CachingRepository:
             logger.debug('channel variable cache hit on %s %s', channel_id, variable)
             return value
 
-        with self._variable_cache_lock:
+        lock = self._channel_lock(channel_id)
+        with lock:
             value = self._get_cached_variable(channel_id, variable)
             if value is not None:
                 logger.debug(
@@ -152,16 +158,11 @@ class CachingRepository:
                 )
                 return value
             logger.debug('channel variable cache miss on %s %s', channel_id, variable)
-            self._fetch_and_cache_variable_locked(fn, channel_id, variable)
-
-            return self._get_cached_variable(channel_id, variable)
-
-    def _fetch_and_cache_variable_locked(self, fn, channel_id, variable):
-        value = fn(channelId=channel_id, variable=variable)
-        if channel_id not in self._variable_cache:
-            self._variable_cache[channel_id] = {variable: value}
-        else:
-            self._variable_cache[channel_id][variable] = value
+            value = fn(channelId=channel_id, variable=variable)
+            with self._variable_cache_lock:
+                if self._channel_locks.get(channel_id) is lock:
+                    self._variable_cache.setdefault(channel_id, {})[variable] = value
+            return value
 
     def _get_cached_variable(self, channel_id, variable):
         channel_cache = self._variable_cache.get(channel_id) or {}
