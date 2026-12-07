@@ -200,6 +200,7 @@ class TestListCalls(_BaseTestCalls):
         self.ari.set_channels(
             MockChannel(
                 id=first_id,
+                protocol_id='first-sip-call-id',
                 name='PJSIP/first-00000001',
                 caller_id_name='Weber',
                 caller_id_number='4185556666',
@@ -220,6 +221,7 @@ class TestListCalls(_BaseTestCalls):
             ),
             MockChannel(
                 id=second_id,
+                protocol_id='second-sip-call-id',
                 name='PJSIP/second-00000002',
                 caller_id_name='Denis',
                 caller_id_number='4185557777',
@@ -688,11 +690,13 @@ class TestUserListCalls(_BaseTestCalls):
         self.ari.set_channels(
             MockChannel(
                 id=my_call_id,
+                protocol_id='a-sip-call-id',
                 name='PJSIP/mine-00000001',
                 channelvars=_snapshot_channelvars(WAZO_USERUUID=user_uuid),
             ),
             MockChannel(
                 id=others_call_id,
+                protocol_id='a-sip-call-id',
                 name='PJSIP/other-00000002',
                 channelvars=_snapshot_channelvars(WAZO_USERUUID='user2-uuid'),
             ),
