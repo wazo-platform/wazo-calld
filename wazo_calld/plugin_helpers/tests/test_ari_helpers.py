@@ -198,34 +198,46 @@ class TestChannelSnapshot(TestCase):
         self.ari.bridges.list.assert_not_called()
         self.ari.channels.getChannelVar.assert_not_called()
 
-    def test_sip_call_id_prefers_snapshot_wazo_sip_call_id(self):
+    def test_sip_call_id_reads_snapshot_protocol_id(self):
         snapshot = {
-            'channelvars': {
-                'CHANNEL(channeltype)': 'PJSIP',
-                'WAZO_SIP_CALL_ID': 'the-call-id',
-            }
+            'protocol_id': 'the-call-id',
+            'channelvars': {'CHANNEL(channeltype)': 'PJSIP'},
         }
 
         channel = Channel(s.channel_id, self.ari, snapshot=snapshot)
         result = channel.sip_call_id()
 
         assert_that(result, equal_to('the-call-id'))
+        self.ari.channels.get.assert_not_called()
         self.ari.channels.getChannelVar.assert_not_called()
 
-    def test_sip_call_id_falls_back_to_live_pjsip_read_when_empty(self):
-        snapshot = {
-            'channelvars': {
-                'CHANNEL(channeltype)': 'PJSIP',
-                'WAZO_SIP_CALL_ID': '',
-            }
-        }
-        self.ari.channels.getChannelVar.return_value = {'value': 'the-call-id'}
+    def test_sip_call_id_unsafe_without_snapshot_reads_channel_protocol_id(self):
+        self.ari.channels.get.return_value.json = {'protocol_id': 'the-call-id'}
 
-        channel = Channel(s.channel_id, self.ari, snapshot=snapshot)
-        result = channel.sip_call_id()
+        channel = Channel(s.channel_id, self.ari)
+        result = channel.sip_call_id_unsafe()
 
         assert_that(result, equal_to('the-call-id'))
-        self.ari.channels.getChannelVar.assert_called_once_with(
-            channelId=s.channel_id,
-            variable='CHANNEL(pjsip,call-id)',
+        self.ari.channels.get.assert_called_once_with(channelId=s.channel_id)
+        self.ari.channels.getChannelVar.assert_not_called()
+
+    def test_sip_call_id_unsafe_when_protocol_id_is_empty(self):
+        snapshot = {'protocol_id': '', 'channelvars': {}}
+
+        channel = Channel(s.channel_id, self.ari, snapshot=snapshot)
+        result = channel.sip_call_id_unsafe()
+
+        assert_that(result, equal_to(None))
+        self.ari.channels.getChannelVar.assert_not_called()
+
+    def test_sip_call_id_unsafe_when_channel_does_not_exist(self):
+        self.ari.channels.get.side_effect = ARINotFound(
+            original_error='no channel',
+            ari_client=self.ari,
         )
+
+        channel = Channel(s.channel_id, self.ari)
+        result = channel.sip_call_id_unsafe()
+
+        assert_that(result, equal_to(None))
+        self.ari.channels.getChannelVar.assert_not_called()

@@ -131,6 +131,7 @@ class MockChannel:
         connected_line_number='somewhere else',
         name='something',
         channelvars=None,
+        protocol_id='',
     ):
         self._id = id
         self._state = state
@@ -141,6 +142,7 @@ class MockChannel:
         self._connected_line_number = connected_line_number
         self._name = name
         self._channel_vars = channelvars
+        self._protocol_id = protocol_id
 
     def id_(self):
         return self._id
@@ -156,6 +158,7 @@ class MockChannel:
                 'number': self._connected_line_number,
             },
             'name': self._name,
+            'protocol_id': self._protocol_id,
             'dialplan': {
                 'context': None,
                 'exten': None,

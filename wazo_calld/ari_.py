@@ -78,7 +78,6 @@ class CachingRepository:
         'CHANNEL(channeltype)',
         'CHANNEL(language)',
         'CHANNEL(linkedid)',
-        'CHANNEL(pjsip,call-id)',
         'CONNECTEDLINE(all)',
         'WAZO_CHANNEL_DIRECTION',
         'WAZO_DEREFERENCED_USERUUID',

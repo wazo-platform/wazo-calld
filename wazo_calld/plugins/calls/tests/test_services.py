@@ -668,6 +668,7 @@ class TestMakeCallFromChannel(TestCase):
             'connected': {'name': 'Denis', 'number': '1002'},
             'dialplan': {'context': 'internal', 'exten': '1002', 'priority': 2},
             'creationtime': '2026-06-04T10:00:00.000-0400',
+            'protocol_id': 'the-sip-call-id',
             'channelvars': {
                 'CHANNEL(linkedid)': 'the-conversation-id',
                 'CHANNEL(videonativeformat)': '(nothing)',
@@ -682,7 +683,6 @@ class TestMakeCallFromChannel(TestCase):
                 'WAZO_ENTRY_EXTEN': '1002',
                 'WAZO_LINE_ID': '42',
                 'WAZO_RECORDING_PAUSED': '',
-                'WAZO_SIP_CALL_ID': 'the-sip-call-id',
                 'WAZO_TENANT_UUID': 'the-tenant-uuid',
                 'WAZO_USERUUID': 'the-user-uuid',
                 'WAZO_USER_OUTGOING_CALL': 'true',
