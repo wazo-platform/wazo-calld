@@ -1,4 +1,4 @@
-# Copyright 2015-2023 The Wazo Authors  (see the AUTHORS file)
+# Copyright 2015-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import requests
@@ -71,6 +71,12 @@ class ARIClient:
     def set_channel_variable(self, variables):
         url = self.url('_set_response')
         body = {'response': 'channel_variables', 'content': variables}
+        response = requests.post(url, json=body)
+        response.raise_for_status()
+
+    def set_channel_variable_delays(self, delays):
+        url = self.url('_set_response')
+        body = {'response': 'channel_variable_delays', 'content': delays}
         response = requests.post(url, json=body)
         response.raise_for_status()
 
