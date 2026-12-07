@@ -22,17 +22,19 @@ class FakeChannelRepository:
         self.entered = {}
         self.errors = {}
 
-    def block(self, channel_id):
-        self.blocked_channels[channel_id] = threading.Event()
-        self.entered[channel_id] = threading.Event()
-        return self.blocked_channels[channel_id]
+    def block(self, channel_id, variable):
+        key = (channel_id, variable)
+        self.blocked_channels[key] = threading.Event()
+        self.entered[key] = threading.Event()
+        return self.blocked_channels[key]
 
     def getChannelVar(self, channelId, variable):
         with self._requests_lock:
             self.requests.append((channelId, variable))
-        if channelId in self.blocked_channels:
-            self.entered[channelId].set()
-            self.blocked_channels[channelId].wait(TIMEOUT)
+        key = (channelId, variable)
+        if key in self.blocked_channels:
+            self.entered[key].set()
+            self.blocked_channels[key].wait(TIMEOUT)
         if channelId in self.errors:
             raise self.errors.pop(channelId)
         return {'value': f'{channelId}-{variable}'}
@@ -53,11 +55,11 @@ class TestCachingRepository(TestCase):
         self.executor.shutdown(wait=True)
 
     def _start_stuck_read(self, channel_id, variable=VARIABLE):
-        release = self.ari.block(channel_id)
+        release = self.ari.block(channel_id, variable)
         future = self.executor.submit(
             self.repository.getChannelVar, channelId=channel_id, variable=variable
         )
-        assert self.ari.entered[channel_id].wait(TIMEOUT)
+        assert self.ari.entered[(channel_id, variable)].wait(TIMEOUT)
         return release, future
 
     def test_stuck_read_does_not_block_other_channels(self):
@@ -118,12 +120,47 @@ class TestCachingRepository(TestCase):
 
         assert_that(self.ari.requests_for('1.1', VARIABLE), equal_to(2))
 
-    def test_hang_up_releases_the_channel_lock(self):
+    def test_stuck_read_does_not_block_other_variables_of_the_channel(self):
+        release, _ = self._start_stuck_read('1.1')
+
+        other = self.executor.submit(
+            self.repository.getChannelVar,
+            channelId='1.1',
+            variable='WAZO_TENANT_UUID',
+        )
+
+        assert_that(other.result(FAST), equal_to({'value': '1.1-WAZO_TENANT_UUID'}))
+        release.set()
+
+    def test_no_lock_is_kept_after_a_read(self):
         self.repository.getChannelVar(channelId='1.1', variable=VARIABLE)
 
-        self.repository.on_hang_up(Channel('1.1'), {})
+        assert_that(self.repository._fetch_locks, equal_to({}))
 
-        assert_that(self.repository._channel_locks, equal_to({}))
+    def test_no_lock_is_kept_after_a_failed_read(self):
+        self.ari.errors['1.1'] = RuntimeError('channel not found')
+
+        assert_that(
+            calling(self.repository.getChannelVar).with_args(
+                channelId='1.1', variable=VARIABLE
+            ),
+            raises(RuntimeError),
+        )
+
+        assert_that(self.repository._fetch_locks, equal_to({}))
+
+    def test_read_after_hang_up_does_not_leak_a_lock(self):
+        self.repository.on_hang_up(Channel('1.1'), {})
+        self.ari.errors['1.1'] = RuntimeError('channel not found')
+
+        assert_that(
+            calling(self.repository.getChannelVar).with_args(
+                channelId='1.1', variable=VARIABLE
+            ),
+            raises(RuntimeError),
+        )
+
+        assert_that(self.repository._fetch_locks, equal_to({}))
 
     def test_read_that_ends_after_hang_up_is_not_cached(self):
         release, stuck = self._start_stuck_read('1.1')
@@ -133,7 +170,7 @@ class TestCachingRepository(TestCase):
 
         assert_that(stuck.result(TIMEOUT), equal_to({'value': f'1.1-{VARIABLE}'}))
         assert_that(self.repository._variable_cache, equal_to({}))
-        assert_that(self.repository._channel_locks, equal_to({}))
+        assert_that(self.repository._fetch_locks, equal_to({}))
 
 
 class Channel:
