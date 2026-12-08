@@ -731,6 +731,10 @@ class DialMobileService:
             timer = threading.Timer(
                 fallback_timeout, self._pstn_fallback, args=[origin_call_id]
             )
+            # legs ringing several users share the call's linkedid
+            match self._pstn_fallbacks.get(origin_call_id):
+                case PSTNFallbackPending(timer=previous_timer):
+                    previous_timer.cancel()
             self._pstn_fallbacks[origin_call_id] = PSTNFallbackPending(
                 call_id=origin_call_id,
                 timer=timer,
