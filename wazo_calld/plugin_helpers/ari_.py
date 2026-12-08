@@ -381,16 +381,26 @@ class Channel:
 
     def sip_call_id_unsafe(self):
         '''This method expects a SIP channel'''
-        # The channel snapshot protocol_id is the SIP Call-ID. Unlike
-        # CHANNEL(pjsip,call-id), reading it does not wait on the PJSIP session
-        # serializer, which a res_pjsip reload can block for minutes.
+        # NOTE(clanglois): The channel snapshot protocol_id is the SIP Call-ID.
+        # CHANNEL(pjsip, call-id) is a costlier read path
+        # which is vulnerable to priority inversion in asterisk scheduling
+        # https://github.com/asterisk/asterisk/issues/2280
         snapshot = self._snapshot
         if snapshot is None:
             try:
                 snapshot = self._ari.channels.get(channelId=self.id).json
             except ARINotFound:
                 return
-        return snapshot.get('protocol_id') or None
+        protocol_id = snapshot.get('protocol_id')
+        if protocol_id:
+            return protocol_id
+
+        # fallback path for unlikely case of first snapshot without protocol_id defined yet
+        logger.debug('channel %s has no protocol_id yet, reading pjsip', self.id)
+        try:
+            return self.get_var('CHANNEL(pjsip,call-id)')
+        except ARINotFound:
+            return
 
     def line_id(self):
         try:
