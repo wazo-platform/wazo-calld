@@ -36,6 +36,9 @@ class TestEventHandler(TestCase):
             'WAZO_VIDEO_ENABLED': '0',
             'WAZO_RING_TIME': '42',
             'WAZO_TIMESTAMP': '2024-08-06T23:59:59+00:00',
+            'WAZO_DST_MOBILE_FALLBACK_ENABLED': '1',
+            'WAZO_DST_MOBILE_PHONE_NUMBER': '5551234567',
+            'WAZO_DST_LINE_CONTEXT': 'inside',
             'ChanVariable': {
                 'CHANNEL(linkedid)': '1647612626.39',
                 'CHANNEL(videonativeformat)': '(nothing)',
@@ -71,6 +74,9 @@ class TestEventHandler(TestCase):
             '42',
             '1647612626.39',
             '2024-08-06T23:59:59+00:00',
+            mobile_fallback_enabled=True,
+            mobile_phone_number='5551234567',
+            line_context='inside',
         )
 
     def test_cancel_push_on_dial_end(self):

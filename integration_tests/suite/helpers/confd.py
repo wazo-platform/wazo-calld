@@ -235,7 +235,6 @@ class MockUser:
         mobile=None,
         voicemail=None,
         tenant_uuid=None,
-        mobile_fallback_enabled=False,
         dnd_enabled=False,
         call_record_incoming_external_enabled=False,
         call_record_incoming_internal_enabled=False,
@@ -245,7 +244,6 @@ class MockUser:
         self._mobile = mobile
         self._voicemail = voicemail
         self._tenant_uuid = tenant_uuid
-        self._mobile_fallback_enabled = mobile_fallback_enabled
         self._dnd_enabled = dnd_enabled
         self._record_incoming_external = call_record_incoming_external_enabled
         self._record_incoming_internal = call_record_incoming_internal_enabled
@@ -258,7 +256,6 @@ class MockUser:
             'uuid': self._uuid,
             'lines': [{'id': line_id} for line_id in self._line_ids],
             'mobile_phone_number': self._mobile,
-            'mobile_fallback_enabled': self._mobile_fallback_enabled,
             'voicemail': self._voicemail,
             'tenant_uuid': self._tenant_uuid,
             'services': {'dnd': {'enabled': self._dnd_enabled}},
