@@ -350,16 +350,14 @@ class Channel:
         except ARINotFound:
             return False
 
-    """
-    In the case of the Asterisk's shared variable area, if the shared store isn't initiated then the ARI will return a 500 error
-    """
-
     def is_group_auto_recorded(self):
         try:
             return self.get_var('SHARED(WAZO_RECORD_GROUP_CALLEE)') == '1'
         except (ARINotFound, ARINotInStasis):
             return False
         except ARIServerError as e:
+            # SHARED() reads fail with a 500 "Unable to read provided function" when
+            # the channel has no shared variable store yet: treat it as unset.
             if e.original_message == 'Unable to read provided function':
                 return False
             raise
