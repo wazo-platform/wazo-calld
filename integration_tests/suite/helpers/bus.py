@@ -101,6 +101,32 @@ class BusClient(bus_helper.BusClient):
             },
         )
 
+    def send_ami_attended_transfer_event(
+        self,
+        transferee_id,
+        target_id,
+        orig_transferer_id,
+        second_transferer_id,
+        chan_variables,
+    ):
+        self.send_event(
+            {
+                'data': {
+                    'Event': 'AttendedTransfer',
+                    'Result': 'Success',
+                    'OrigTransfererUniqueid': orig_transferer_id,
+                    'SecondTransfererUniqueid': second_transferer_id,
+                    'TransfereeUniqueid': transferee_id,
+                    'TransferTargetUniqueid': target_id,
+                    'DestType': 'Bridge',
+                    **chan_variables,
+                }
+            },
+            headers={
+                'name': 'AttendedTransfer',
+            },
+        )
+
     def send_ami_bridge_leave_event(self, channel_id, bridge_id, bridge_num_channels):
         self.send_event(
             {

@@ -103,6 +103,20 @@ class User:
             raise UserMissingMainLine(self.uuid)
         return Line(main_line_id, self._confd, tenant_uuid=self.tenant_uuid)
 
+    def records_incoming(self, external: bool) -> bool:
+        try:
+            user = self._confd.users.get(self.uuid, tenant_uuid=self._tenant_uuid)
+        except HTTPError as e:
+            if not_found(e):
+                raise InvalidUserUUID(self.uuid)
+            raise
+        except RequestException as e:
+            raise WazoConfdUnreachable(self._confd, e)
+
+        if external:
+            return user['call_record_incoming_external_enabled']
+        return user['call_record_incoming_internal_enabled']
+
     def line(self, line_id):
         try:
             lines = self._confd.users.get(self.uuid, tenant_uuid=self.tenant_uuid)[

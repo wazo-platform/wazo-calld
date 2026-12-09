@@ -1,14 +1,25 @@
-# Copyright 2021-2025 The Wazo Authors  (see the AUTHORS file)
+# Copyright 2021-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import uuid
 
 import pytest
-from hamcrest import assert_that, calling, has_entries, has_items, has_properties, not_
+from hamcrest import (
+    assert_that,
+    calling,
+    contains_exactly,
+    contains_string,
+    equal_to,
+    has_entries,
+    has_items,
+    has_properties,
+    not_,
+)
 from wazo_calld_client.exceptions import CalldError
 from wazo_test_helpers import until
 from wazo_test_helpers.hamcrest.raises import raises
 
+from .helpers.confd import MockUser
 from .helpers.constants import ENDPOINT_AUTOANSWER, VALID_TENANT
 from .helpers.real_asterisk import RealAsteriskIntegrationTest
 
@@ -1369,3 +1380,319 @@ class TestCallRecord(RealAsteriskIntegrationTest):
             variables={'variables': variables},
         )
         return call.id
+
+
+TRANSFERER_ID = '1700000133.181'
+CONSULTATION_TRANSFERER_ID = '1700000150.184'
+
+
+class TestAttendedTransferRecord(RealAsteriskIntegrationTest):
+    asset = 'real_asterisk'
+
+    def setUp(self):
+        super().setUp()
+        self.user_b_uuid = str(uuid.uuid4())
+        self.sentinel_user_uuid = str(uuid.uuid4())
+        self.recording_events = self.bus.accumulator(
+            headers={'name': 'recording_started'}
+        )
+
+    def given_user_b(self, external=True, internal=False):
+        self.confd.set_users(
+            MockUser(
+                uuid=self.user_b_uuid,
+                tenant_uuid=VALID_TENANT,
+                call_record_incoming_external_enabled=external,
+                call_record_incoming_internal_enabled=internal,
+            ),
+            MockUser(
+                uuid=self.sentinel_user_uuid,
+                tenant_uuid=VALID_TENANT,
+                call_record_incoming_external_enabled=True,
+            ),
+        )
+
+    def given_call(self, variables):
+        variables = dict(variables)
+        variables.setdefault('__WAZO_TENANT_UUID', VALID_TENANT)
+        call = self.ari.channels.originate(
+            endpoint=ENDPOINT_AUTOANSWER,
+            context='local',
+            extension='dial-autoanswer',
+            variables={'variables': variables},
+        )
+        return call.id
+
+    def given_user_b_call(self, **variables):
+        return self.given_call({'WAZO_USERUUID': self.user_b_uuid, **variables})
+
+    def given_caller_call(self, **variables):
+        variables.setdefault('WAZO_CALLORIGIN', 'extern')
+        return self.given_call({'WAZO_USERUUID': '', **variables})
+
+    def transfer(
+        self,
+        transferee_id,
+        target_id,
+        orig_transferer_id=CONSULTATION_TRANSFERER_ID,
+        second_transferer_id=TRANSFERER_ID,
+        orig_variables=None,
+        second_variables=None,
+    ):
+        transferer = {
+            'WAZO_CALL_RECORD_ACTIVE': '1',
+            'WAZO_RECORDING_PAUSED': '',
+            'WAZO_TENANT_UUID': VALID_TENANT,
+            'WAZO_USERUUID': str(uuid.uuid4()),
+        }
+        staying = {'WAZO_CALL_RECORD_ACTIVE': '', 'WAZO_RECORDING_PAUSED': ''}
+        self.bus.send_ami_attended_transfer_event(
+            transferee_id=transferee_id,
+            target_id=target_id,
+            orig_transferer_id=orig_transferer_id,
+            second_transferer_id=second_transferer_id,
+            chan_variables={
+                'OrigTransfererChanVariable': {**transferer, **(orig_variables or {})},
+                'SecondTransfererChanVariable': {
+                    **transferer,
+                    **(second_variables or {}),
+                },
+                'TransfereeChanVariable': staying,
+                'TransferTargetChanVariable': staying,
+            },
+        )
+
+    def recording_uuid(self, channel_id):
+        channel = self.ari.channels.get(channelId=channel_id)
+        return channel.json['channelvars']['WAZO_RECORDING_UUID']
+
+    def recorded_channel_ids(self):
+        return [
+            event['data']['call_id'] for event in self.recording_events.accumulate()
+        ]
+
+    def assert_recording_started_on(self, channel_id):
+        def recording_started():
+            assert_that(self.recorded_channel_ids(), has_items(channel_id))
+
+        until.assert_(recording_started, tries=10)
+        assert_that(self.recording_uuid(channel_id), not_(''))
+
+    def assert_nothing_recorded(self, *channel_ids):
+        sentinel_id = self.given_call({'WAZO_USERUUID': self.sentinel_user_uuid})
+        self.transfer(sentinel_id, self.given_caller_call())
+        self.assert_recording_started_on(sentinel_id)
+
+        assert_that(self.recorded_channel_ids(), contains_exactly(sentinel_id))
+        for channel_id in channel_ids:
+            assert_that(self.recording_uuid(channel_id), equal_to(''))
+
+    def test_records_the_new_user(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(user_b_id, self.given_caller_call())
+
+        self.assert_recording_started_on(user_b_id)
+        assert_that(self.recorded_channel_ids(), contains_exactly(user_b_id))
+
+    def test_records_the_new_user_on_the_transfer_target_side(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(
+            self.given_caller_call(),
+            user_b_id,
+            orig_transferer_id=TRANSFERER_ID,
+            second_transferer_id=CONSULTATION_TRANSFERER_ID,
+        )
+
+        self.assert_recording_started_on(user_b_id)
+
+    def test_transferer_ids_compare_as_numbers(self):
+        self.given_user_b(external=False, internal=True)
+        user_b_id = self.given_user_b_call()
+        caller_id = self.given_call(
+            {'WAZO_USERUUID': str(uuid.uuid4()), 'WAZO_CALLORIGIN': 'intern'}
+        )
+
+        self.transfer(
+            user_b_id,
+            caller_id,
+            orig_transferer_id='1700000150.184',
+            second_transferer_id='1700000150.99',
+        )
+
+        self.assert_recording_started_on(user_b_id)
+
+    def test_transferer_ids_with_a_system_name_compare_as_numbers(self):
+        self.given_user_b(external=False, internal=True)
+        user_b_id = self.given_user_b_call()
+        caller_id = self.given_call(
+            {'WAZO_USERUUID': str(uuid.uuid4()), 'WAZO_CALLORIGIN': 'intern'}
+        )
+
+        self.transfer(
+            user_b_id,
+            caller_id,
+            orig_transferer_id='pbx-1.lan-1700000150.184',
+            second_transferer_id='pbx-1.lan-1700000150.99',
+        )
+
+        self.assert_recording_started_on(user_b_id)
+
+    def test_internal_caller_follows_the_internal_setting(self):
+        self.given_user_b(external=False, internal=True)
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(user_b_id, self.given_caller_call(WAZO_CALLORIGIN='intern'))
+
+        self.assert_recording_started_on(user_b_id)
+
+    def test_caller_without_origin_is_internal(self):
+        self.given_user_b(external=False, internal=True)
+        user_b_id = self.given_user_b_call()
+        caller_id = self.given_call({'WAZO_USERUUID': ''})
+
+        self.transfer(user_b_id, caller_id)
+
+        self.assert_recording_started_on(user_b_id)
+
+    def test_caller_with_an_empty_origin_is_internal(self):
+        self.given_user_b(external=False, internal=True)
+        user_b_id = self.given_user_b_call()
+        caller_id = self.given_caller_call(WAZO_CALLORIGIN='')
+        assert_that(
+            self.ari.channels.getChannelVar(
+                channelId=caller_id, variable='WAZO_CALLORIGIN'
+            )['value'],
+            equal_to(''),
+        )
+
+        self.transfer(user_b_id, caller_id)
+
+        self.assert_recording_started_on(user_b_id)
+
+    def test_external_caller_ignores_the_internal_setting(self):
+        self.given_user_b(external=False, internal=True)
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(user_b_id, self.given_caller_call(WAZO_CALLORIGIN='extern'))
+
+        self.assert_nothing_recorded(user_b_id)
+
+    def test_internal_caller_ignores_the_external_setting(self):
+        self.given_user_b(external=True, internal=False)
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(user_b_id, self.given_caller_call(WAZO_CALLORIGIN='intern'))
+
+        self.assert_nothing_recorded(user_b_id)
+
+    def test_paused_caller_call_records_nothing(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(
+            user_b_id,
+            self.given_caller_call(),
+            second_variables={'WAZO_RECORDING_PAUSED': '1'},
+        )
+
+        self.assert_nothing_recorded(user_b_id)
+
+    def test_paused_consultation_call_still_records(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(
+            user_b_id,
+            self.given_caller_call(),
+            orig_variables={'WAZO_RECORDING_PAUSED': '1'},
+        )
+
+        self.assert_recording_started_on(user_b_id)
+
+    def test_paused_caller_call_with_swapped_ages_records_nothing(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(
+            user_b_id,
+            self.given_caller_call(),
+            orig_transferer_id=TRANSFERER_ID,
+            second_transferer_id=CONSULTATION_TRANSFERER_ID,
+            second_variables={'WAZO_RECORDING_PAUSED': '1'},
+        )
+
+        self.assert_nothing_recorded(user_b_id)
+
+    def test_paused_consultation_call_with_swapped_ages_still_records(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(
+            user_b_id,
+            self.given_caller_call(),
+            orig_transferer_id=TRANSFERER_ID,
+            second_transferer_id=CONSULTATION_TRANSFERER_ID,
+            orig_variables={'WAZO_RECORDING_PAUSED': '1'},
+        )
+
+        self.assert_recording_started_on(user_b_id)
+
+    def test_no_user_on_either_call_records_nothing(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call(WAZO_USERUUID='')
+        caller_id = self.given_caller_call()
+
+        self.transfer(user_b_id, caller_id)
+
+        self.assert_nothing_recorded(user_b_id, caller_id)
+
+    def test_new_user_already_recorded_records_nothing(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call(WAZO_CALL_RECORD_ACTIVE='1')
+
+        self.transfer(user_b_id, self.given_caller_call())
+
+        self.assert_nothing_recorded(user_b_id)
+
+    def test_caller_already_recorded_records_nothing(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(user_b_id, self.given_caller_call(WAZO_CALL_RECORD_ACTIVE='1'))
+
+        self.assert_nothing_recorded(user_b_id)
+
+    def test_new_user_without_tenant_records_nothing(self):
+        self.given_user_b()
+        user_b_id = self.given_call(
+            {'WAZO_USERUUID': self.user_b_uuid, '__WAZO_TENANT_UUID': ''}
+        )
+
+        self.transfer(user_b_id, self.given_caller_call())
+
+        self.assert_nothing_recorded(user_b_id)
+
+    def test_unknown_user_records_nothing(self):
+        self.given_user_b()
+        user_b_id = self.given_call({'WAZO_USERUUID': str(uuid.uuid4())})
+
+        self.transfer(user_b_id, self.given_caller_call())
+
+        self.assert_nothing_recorded(user_b_id)
+
+    def test_hung_up_caller_records_nothing(self):
+        self.given_user_b()
+        user_b_id = self.given_user_b_call()
+
+        self.transfer(user_b_id, '1700000132.180')
+
+        self.assert_nothing_recorded(user_b_id)
+        line = f'no recording started after the attended transfer of {user_b_id}: '
+        logs = self.service_logs()
+        assert_that(logs, contains_string(line))
+        following = logs[logs.index(line) :].splitlines()[1:2]
+        assert_that(following, not_(has_items(contains_string('Traceback'))))
