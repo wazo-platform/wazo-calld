@@ -1427,7 +1427,7 @@ class TestAttendedTransferRecord(RealAsteriskIntegrationTest):
         return self.given_call({'WAZO_USERUUID': self.user_b_uuid, **variables})
 
     def given_caller_call(self, **variables):
-        variables.setdefault('WAZO_CALLORIGIN', 'extern')
+        variables.setdefault('WAZO_CALL_DIRECTION', 'inbound')
         return self.given_call({'WAZO_USERUUID': '', **variables})
 
     def transfer(
@@ -1512,9 +1512,7 @@ class TestAttendedTransferRecord(RealAsteriskIntegrationTest):
     def test_transferer_ids_compare_as_numbers(self):
         self.given_user_b(external=False, internal=True)
         user_b_id = self.given_user_b_call()
-        caller_id = self.given_call(
-            {'WAZO_USERUUID': str(uuid.uuid4()), 'WAZO_CALLORIGIN': 'intern'}
-        )
+        caller_id = self.given_call({'WAZO_USERUUID': str(uuid.uuid4())})
 
         self.transfer(
             user_b_id,
@@ -1528,9 +1526,7 @@ class TestAttendedTransferRecord(RealAsteriskIntegrationTest):
     def test_transferer_ids_with_a_system_name_compare_as_numbers(self):
         self.given_user_b(external=False, internal=True)
         user_b_id = self.given_user_b_call()
-        caller_id = self.given_call(
-            {'WAZO_USERUUID': str(uuid.uuid4()), 'WAZO_CALLORIGIN': 'intern'}
-        )
+        caller_id = self.given_call({'WAZO_USERUUID': str(uuid.uuid4())})
 
         self.transfer(
             user_b_id,
@@ -1545,11 +1541,11 @@ class TestAttendedTransferRecord(RealAsteriskIntegrationTest):
         self.given_user_b(external=False, internal=True)
         user_b_id = self.given_user_b_call()
 
-        self.transfer(user_b_id, self.given_caller_call(WAZO_CALLORIGIN='intern'))
+        self.transfer(user_b_id, self.given_caller_call(WAZO_CALL_DIRECTION=''))
 
         self.assert_recording_started_on(user_b_id)
 
-    def test_caller_without_origin_is_internal(self):
+    def test_caller_without_a_direction_is_internal(self):
         self.given_user_b(external=False, internal=True)
         user_b_id = self.given_user_b_call()
         caller_id = self.given_call({'WAZO_USERUUID': ''})
@@ -1558,26 +1554,19 @@ class TestAttendedTransferRecord(RealAsteriskIntegrationTest):
 
         self.assert_recording_started_on(user_b_id)
 
-    def test_caller_with_an_empty_origin_is_internal(self):
-        self.given_user_b(external=False, internal=True)
+    def test_outbound_caller_follows_the_external_setting(self):
+        self.given_user_b(external=True, internal=False)
         user_b_id = self.given_user_b_call()
-        caller_id = self.given_caller_call(WAZO_CALLORIGIN='')
-        assert_that(
-            self.ari.channels.getChannelVar(
-                channelId=caller_id, variable='WAZO_CALLORIGIN'
-            )['value'],
-            equal_to(''),
-        )
 
-        self.transfer(user_b_id, caller_id)
+        self.transfer(user_b_id, self.given_caller_call(WAZO_CALL_DIRECTION='outbound'))
 
         self.assert_recording_started_on(user_b_id)
 
-    def test_external_caller_ignores_the_internal_setting(self):
+    def test_inbound_caller_ignores_the_internal_setting(self):
         self.given_user_b(external=False, internal=True)
         user_b_id = self.given_user_b_call()
 
-        self.transfer(user_b_id, self.given_caller_call(WAZO_CALLORIGIN='extern'))
+        self.transfer(user_b_id, self.given_caller_call(WAZO_CALL_DIRECTION='inbound'))
 
         self.assert_nothing_recorded(user_b_id)
 
@@ -1585,7 +1574,7 @@ class TestAttendedTransferRecord(RealAsteriskIntegrationTest):
         self.given_user_b(external=True, internal=False)
         user_b_id = self.given_user_b_call()
 
-        self.transfer(user_b_id, self.given_caller_call(WAZO_CALLORIGIN='intern'))
+        self.transfer(user_b_id, self.given_caller_call(WAZO_CALL_DIRECTION=''))
 
         self.assert_nothing_recorded(user_b_id)
 

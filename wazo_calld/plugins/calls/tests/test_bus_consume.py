@@ -12,7 +12,6 @@ from wazo_calld.plugin_helpers.exceptions import WazoAmidError
 
 from ..bus_consume import CallsBusEventHandler
 from ..exceptions import NoSuchCall
-from . import attended_transfer_events as events
 
 
 class TestCallsBusEventHandler(TestCase):
@@ -36,6 +35,7 @@ class TestCallsBusEventHandler(TestCase):
             dial_echo_manager,
             notifier,
             dnd_synchronizer,
+            Mock(),
         )
 
     def _make_channel(self, channel_id, name):
@@ -185,26 +185,22 @@ class TestCallsBusEventHandler(TestCase):
         assert_that(calling(self.handler._synchronize_dnd), not_(raises(Exception)))
 
 
-DIRECT_USER_EVENT = events.with_chan_variables(
-    events.DIRECT_USER_AS_RECEIVED, events.DIRECT_USER_CHAN_VARIABLES
-)
-
-
 class TestAttendedTransferEvent(TestCase):
     def setUp(self):
         self.ami = Mock()
         self.ari = Mock()
-        self.services = Mock()
+        self.recorder = Mock()
         self.handler = CallsBusEventHandler(
             self.ami,
             self.ari,
             Mock(),
             Mock(),
-            self.services,
             Mock(),
             Mock(),
             Mock(),
             Mock(),
+            Mock(),
+            self.recorder,
         )
         patcher = patch.object(recording, 'announce_active_recordings')
         self.replay = patcher.start()
@@ -217,15 +213,11 @@ class TestAttendedTransferEvent(TestCase):
             'TransferTargetUniqueid': 'target-id',
         }
 
-    def assert_nothing_started(self):
-        self.ari.channels.get.assert_not_called()
-        self.services.user_records_incoming.assert_not_called()
-        self.services.record_start_after_transfer.assert_not_called()
-
-    def test_failed_transfer_replays_nothing(self):
+    def test_failed_transfer_replays_and_records_nothing(self):
         self.handler._attended_transfer(self._transfer_event('Fail'))
 
         self.replay.assert_not_called()
+        self.recorder.record_in_background.assert_not_called()
 
     def test_successful_transfer_replays_the_staying_channels(self):
         self.handler._attended_transfer(self._transfer_event('Success'))
@@ -234,31 +226,9 @@ class TestAttendedTransferEvent(TestCase):
             self.ari, self.ami, ['transferee-id', 'target-id']
         )
 
-    def test_failed_transfer_starts_nothing(self):
-        self.handler._attended_transfer(dict(DIRECT_USER_EVENT, Result='Fail'))
+    def test_successful_transfer_records_in_the_background(self):
+        event = self._transfer_event('Success')
 
-        self.assert_nothing_started()
+        self.handler._attended_transfer(event)
 
-    def test_event_without_a_channel_id_or_variables_starts_nothing(self):
-        headers = (
-            'OrigTransfererUniqueid',
-            'TransfereeUniqueid',
-            'SecondTransfererUniqueid',
-            'TransferTargetUniqueid',
-            'OrigTransfererChanVariable',
-            'SecondTransfererChanVariable',
-        )
-        for header in headers:
-            event = {k: v for k, v in DIRECT_USER_EVENT.items() if k != header}
-
-            self.handler._attended_transfer(event)
-
-            self.assert_nothing_started()
-
-    def test_event_with_a_malformed_transferer_id_starts_nothing(self):
-        for malformed in ('', '1700000150', '1700000150.x'):
-            event = dict(DIRECT_USER_EVENT, SecondTransfererUniqueid=malformed)
-
-            self.handler._attended_transfer(event)
-
-            self.assert_nothing_started()
+        self.recorder.record_in_background.assert_called_once_with(event)

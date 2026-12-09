@@ -10,6 +10,7 @@ from xivo.pubsub import CallbackCollector
 from wazo_calld.phoned import PhonedClient
 from wazo_calld.types import PluginDependencies
 
+from .attended_transfer_recording import AttendedTransferRecorder
 from .bus_consume import CallsBusEventHandler
 from .dial_echo import DialEchoManager
 from .dnd_synchronizer import GroupDNDSynchronizer
@@ -88,6 +89,9 @@ class Plugin:
         )
 
         dnd_synchronizer = GroupDNDSynchronizer(amid_client, confd_client)
+        attended_transfer_recorder = AttendedTransferRecorder(
+            ari.client, confd_client, calls_service
+        )
 
         calls_bus_event_handler = CallsBusEventHandler(
             amid_client,
@@ -99,6 +103,7 @@ class Plugin:
             dial_echo_manager,
             notifier,
             dnd_synchronizer,
+            attended_transfer_recorder,
         )
         calls_bus_event_handler.subscribe(bus_consumer)
 
