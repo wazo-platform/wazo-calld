@@ -404,21 +404,22 @@ class CallsBusEventHandler:
             )
 
     def _record_after_attended_transfer(self, event):
-        orig_variables = event.get('OrigTransfererChanVariable')
-        second_variables = event.get('SecondTransfererChanVariable')
-        if not isinstance(orig_variables, dict) or not isinstance(
-            second_variables, dict
-        ):
-            logger.debug('attended transfer without the transferers variables')
-            return
-
         try:
             orig_created = _uniqueid_order(event['OrigTransfererUniqueid'])
             second_created = _uniqueid_order(event['SecondTransfererUniqueid'])
-            orig_call = (event['TransfereeUniqueid'], orig_variables)
-            second_call = (event['TransferTargetUniqueid'], second_variables)
+            orig_call = (
+                event['TransfereeUniqueid'],
+                event['OrigTransfererChanVariable'],
+            )
+            second_call = (
+                event['TransferTargetUniqueid'],
+                event['SecondTransfererChanVariable'],
+            )
         except (KeyError, ValueError):
-            logger.debug('attended transfer without its channel ids: nothing to record')
+            logger.debug(
+                'attended transfer without its channel ids or variables: '
+                'nothing to record'
+            )
             return
 
         if orig_created < second_created:

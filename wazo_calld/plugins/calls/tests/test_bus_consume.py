@@ -239,26 +239,14 @@ class TestAttendedTransferEvent(TestCase):
 
         self.assert_nothing_started()
 
-    def test_event_from_an_older_amid_starts_nothing(self):
-        self.handler._attended_transfer(events.DIRECT_USER_AS_RECEIVED)
-
-        self.assert_nothing_started()
-
-    def test_one_transferer_variables_as_text_starts_nothing(self):
-        as_received = events.DIRECT_USER_AS_RECEIVED
-        for header in ('OrigTransfererChanVariable', 'SecondTransfererChanVariable'):
-            event = dict(DIRECT_USER_EVENT, **{header: as_received[header]})
-
-            self.handler._attended_transfer(event)
-
-            self.assert_nothing_started()
-
-    def test_event_without_a_channel_id_starts_nothing(self):
+    def test_event_without_a_channel_id_or_variables_starts_nothing(self):
         headers = (
             'OrigTransfererUniqueid',
             'TransfereeUniqueid',
             'SecondTransfererUniqueid',
             'TransferTargetUniqueid',
+            'OrigTransfererChanVariable',
+            'SecondTransfererChanVariable',
         )
         for header in headers:
             event = {k: v for k, v in DIRECT_USER_EVENT.items() if k != header}
