@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase
+from unittest.mock import patch
 
 from hamcrest import assert_that, calling, equal_to, raises
 
@@ -72,11 +74,21 @@ class TestCachingRepository(TestCase):
         assert_that(other.result(FAST), equal_to({'value': f'2.2-{VARIABLE}'}))
         release.set()
 
+    def _join_read(self, channel_id, variable=VARIABLE):
+        key = (channel_id, variable)
+        waiters = self.repository._flight.waiters(key)
+        future = self.executor.submit(
+            self.repository.getChannelVar, channelId=channel_id, variable=variable
+        )
+        deadline = time.monotonic() + TIMEOUT
+        while self.repository._flight.waiters(key) == waiters:
+            assert time.monotonic() < deadline, 'reader did not join the read'
+            time.sleep(0.001)
+        return future
+
     def test_concurrent_misses_on_one_channel_send_one_request(self):
         release, first = self._start_stuck_read('1.1')
-        second = self.executor.submit(
-            self.repository.getChannelVar, channelId='1.1', variable=VARIABLE
-        )
+        second = self._join_read('1.1')
 
         release.set()
 
@@ -135,7 +147,7 @@ class TestCachingRepository(TestCase):
     def test_no_lock_is_kept_after_a_read(self):
         self.repository.getChannelVar(channelId='1.1', variable=VARIABLE)
 
-        assert_that(self.repository._fetch_locks, equal_to({}))
+        assert_that(len(self.repository._flight), equal_to(0))
 
     def test_no_lock_is_kept_after_a_failed_read(self):
         self.ari.errors['1.1'] = RuntimeError('channel not found')
@@ -147,7 +159,7 @@ class TestCachingRepository(TestCase):
             raises(RuntimeError),
         )
 
-        assert_that(self.repository._fetch_locks, equal_to({}))
+        assert_that(len(self.repository._flight), equal_to(0))
 
     def test_read_after_hang_up_does_not_leak_a_lock(self):
         self.repository.on_hang_up(Channel('1.1'), {})
@@ -160,7 +172,47 @@ class TestCachingRepository(TestCase):
             raises(RuntimeError),
         )
 
-        assert_that(self.repository._fetch_locks, equal_to({}))
+        assert_that(len(self.repository._flight), equal_to(0))
+
+    def test_failed_read_fails_its_waiters_with_one_request(self):
+        release, first = self._start_stuck_read('1.1')
+        second = self._join_read('1.1')
+        self.ari.errors['1.1'] = RuntimeError('timeout')
+
+        release.set()
+
+        assert_that(calling(first.result).with_args(TIMEOUT), raises(RuntimeError))
+        assert_that(calling(second.result).with_args(TIMEOUT), raises(RuntimeError))
+        assert_that(self.ari.requests_for('1.1', VARIABLE), equal_to(1))
+        assert_that(len(self.repository._flight), equal_to(0))
+
+    def test_read_that_misses_while_another_read_ends_sends_no_request(self):
+        checked, other_read_done = threading.Event(), threading.Event()
+        get_cached_variable = self.repository._get_cached_variable
+
+        def miss_then_wait(channel_id, variable):
+            value = get_cached_variable(channel_id, variable)
+            if threading.current_thread().name == 'late' and not checked.is_set():
+                checked.set()
+                other_read_done.wait(TIMEOUT)
+            return value
+
+        patcher = patch.object(self.repository, '_get_cached_variable', miss_then_wait)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        late = threading.Thread(
+            target=self.repository.getChannelVar,
+            kwargs={'channelId': '1.1', 'variable': VARIABLE},
+            name='late',
+        )
+        late.start()
+        assert checked.wait(TIMEOUT)
+        self.repository.getChannelVar(channelId='1.1', variable=VARIABLE)
+        other_read_done.set()
+        late.join(TIMEOUT)
+
+        assert_that(self.ari.requests_for('1.1', VARIABLE), equal_to(1))
+        assert_that(len(self.repository._flight), equal_to(0))
 
     def test_read_that_ends_after_hang_up_is_not_cached(self):
         release, stuck = self._start_stuck_read('1.1')
@@ -170,7 +222,7 @@ class TestCachingRepository(TestCase):
 
         assert_that(stuck.result(TIMEOUT), equal_to({'value': f'1.1-{VARIABLE}'}))
         assert_that(self.repository._variable_cache, equal_to({}))
-        assert_that(self.repository._fetch_locks, equal_to({}))
+        assert_that(len(self.repository._flight), equal_to(0))
 
 
 class Channel:

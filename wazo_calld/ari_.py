@@ -15,6 +15,7 @@ from xivo.status import Status
 
 from .exceptions import AsteriskARINotInitialized
 from .plugin_helpers.retry_thread import RetryThread
+from .single_flight import SingleFlight
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ class CachingRepository:
         self._repository = repository
         self._variable_cache: dict[str, dict[str, dict]] = {}
         self._variable_cache_lock = threading.Lock()
-        self._fetch_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._flight: SingleFlight[tuple[str, str], dict] = SingleFlight()
         self._last_cache_cleanup = time.time()
 
     def getChannelVar(self, channelId, variable, no_cache=False):
@@ -135,11 +136,10 @@ class CachingRepository:
 
     def _remove_cached_channel(self, channel_id):
         logger.debug('removing channel %s variable cache', channel_id)
+        # forget first: a read that ends in between must not cache its value
+        self._flight.forget(lambda key: key[0] == channel_id)
         with self._variable_cache_lock:
             self._variable_cache.pop(channel_id, None)
-            # in-flight reads of this channel must not cache their result
-            for key in [key for key in self._fetch_locks if key[0] == channel_id]:
-                del self._fetch_locks[key]
 
     def _get_or_fetch_cached_variable(self, fn, channel_id, variable):
         value = self._get_cached_variable(channel_id, variable)
@@ -147,33 +147,19 @@ class CachingRepository:
             logger.debug('channel variable cache hit on %s %s', channel_id, variable)
             return value
 
-        key = (channel_id, variable)
-        with self._variable_cache_lock:
-            lock = self._fetch_locks.setdefault(key, threading.Lock())
-
-        with lock:
+        def fetch():
+            # another read may have cached the value since the check above
             value = self._get_cached_variable(channel_id, variable)
             if value is not None:
-                logger.debug(
-                    'channel variable cache hit on %s %s', channel_id, variable
-                )
                 return value
             logger.debug('channel variable cache miss on %s %s', channel_id, variable)
-            try:
-                value = fn(channelId=channel_id, variable=variable)
-            except Exception:
-                self._release_fetch_lock(key, lock)
-                raise
-            with self._variable_cache_lock:
-                if self._fetch_locks.get(key) is lock:
-                    self._variable_cache.setdefault(channel_id, {})[variable] = value
-                    del self._fetch_locks[key]
-            return value
+            return fn(channelId=channel_id, variable=variable)
 
-    def _release_fetch_lock(self, key, lock):
-        with self._variable_cache_lock:
-            if self._fetch_locks.get(key) is lock:
-                del self._fetch_locks[key]
+        def store(value):
+            with self._variable_cache_lock:
+                self._variable_cache.setdefault(channel_id, {})[variable] = value
+
+        return self._flight((channel_id, variable), fetch, on_success=store)
 
     def _get_cached_variable(self, channel_id, variable):
         channel_cache = self._variable_cache.get(channel_id) or {}
