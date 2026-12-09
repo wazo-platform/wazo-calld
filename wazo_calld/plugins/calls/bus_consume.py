@@ -413,25 +413,20 @@ class CallsBusEventHandler:
             return
 
         try:
-            calls = sorted(
-                [
-                    (
-                        event['OrigTransfererUniqueid'],
-                        orig_variables,
-                        event['TransfereeUniqueid'],
-                    ),
-                    (
-                        event['SecondTransfererUniqueid'],
-                        second_variables,
-                        event['TransferTargetUniqueid'],
-                    ),
-                ],
-                key=lambda call: _uniqueid_order(call[0]),
-            )
+            orig_created = _uniqueid_order(event['OrigTransfererUniqueid'])
+            second_created = _uniqueid_order(event['SecondTransfererUniqueid'])
+            orig_call = (event['TransfereeUniqueid'], orig_variables)
+            second_call = (event['TransferTargetUniqueid'], second_variables)
         except (KeyError, ValueError):
             logger.debug('attended transfer without its channel ids: nothing to record')
             return
-        (_, earlier_variables, earlier_party), (_, later_variables, later_party) = calls
+
+        if orig_created < second_created:
+            earlier_call, later_call = orig_call, second_call
+        else:
+            earlier_call, later_call = second_call, orig_call
+        earlier_party, earlier_variables = earlier_call
+        later_party, later_variables = later_call
         earlier = self.ari.channels.get(channelId=earlier_party)
         later = self.ari.channels.get(channelId=later_party)
 
