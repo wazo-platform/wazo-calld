@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from hamcrest import assert_that, calling, not_, raises
 
+from wazo_calld.plugin_helpers import recording
 from wazo_calld.plugin_helpers.exceptions import WazoAmidError
 
 from ..bus_consume import CallsBusEventHandler
@@ -181,3 +182,43 @@ class TestCallsBusEventHandler(TestCase):
         self.handler.dnd_synchronizer.synchronize.side_effect = Exception('boom')
 
         assert_that(calling(self.handler._synchronize_dnd), not_(raises(Exception)))
+
+
+class TestAttendedTransferEvent(TestCase):
+    def setUp(self):
+        self.ami = Mock()
+        self.ari = Mock()
+        self.services = Mock()
+        self.handler = CallsBusEventHandler(
+            self.ami,
+            self.ari,
+            Mock(),
+            Mock(),
+            self.services,
+            Mock(),
+            Mock(),
+            Mock(),
+            Mock(),
+        )
+        patcher = patch.object(recording, 'announce_active_recordings')
+        self.replay = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _transfer_event(self, result):
+        return {
+            'Result': result,
+            'TransfereeUniqueid': 'transferee-id',
+            'TransferTargetUniqueid': 'target-id',
+        }
+
+    def test_failed_transfer_replays_nothing(self):
+        self.handler._attended_transfer(self._transfer_event('Fail'))
+
+        self.replay.assert_not_called()
+
+    def test_successful_transfer_replays_the_staying_channels(self):
+        self.handler._attended_transfer(self._transfer_event('Success'))
+
+        self.replay.assert_called_once_with(
+            self.ari, self.ami, ['transferee-id', 'target-id']
+        )
