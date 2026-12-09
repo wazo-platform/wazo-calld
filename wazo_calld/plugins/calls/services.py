@@ -753,9 +753,12 @@ class CallsService:
         elif not self._toggle_record_allowed(channel):
             raise RecordingUnauthorized(call_id)
 
+        self._start_recording(channel)
+
+    def _start_recording(self, channel) -> None:
         recording_uuid = str(uuid.uuid4())
         filename = CALL_RECORDING_FILENAME_TEMPLATE.format(
-            tenant_uuid=channel_variables['WAZO_TENANT_UUID'],
+            tenant_uuid=channel.json['channelvars']['WAZO_TENANT_UUID'],
             recording_uuid=recording_uuid,
         )
 
