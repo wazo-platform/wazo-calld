@@ -237,6 +237,8 @@ class MockUser:
         tenant_uuid=None,
         mobile_fallback_enabled=False,
         dnd_enabled=False,
+        call_record_incoming_external_enabled=False,
+        call_record_incoming_internal_enabled=False,
     ):
         self._uuid = uuid
         self._line_ids = line_ids or []
@@ -245,6 +247,8 @@ class MockUser:
         self._tenant_uuid = tenant_uuid
         self._mobile_fallback_enabled = mobile_fallback_enabled
         self._dnd_enabled = dnd_enabled
+        self._record_incoming_external = call_record_incoming_external_enabled
+        self._record_incoming_internal = call_record_incoming_internal_enabled
 
     def uuid(self):
         return self._uuid
@@ -258,6 +262,8 @@ class MockUser:
             'voicemail': self._voicemail,
             'tenant_uuid': self._tenant_uuid,
             'services': {'dnd': {'enabled': self._dnd_enabled}},
+            'call_record_incoming_external_enabled': self._record_incoming_external,
+            'call_record_incoming_internal_enabled': self._record_incoming_internal,
         }
 
 

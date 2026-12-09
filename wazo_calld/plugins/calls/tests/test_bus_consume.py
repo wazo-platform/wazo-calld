@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from hamcrest import assert_that, calling, not_, raises
 
+from wazo_calld.plugin_helpers import recording
 from wazo_calld.plugin_helpers.exceptions import WazoAmidError
 
 from ..bus_consume import CallsBusEventHandler
@@ -34,6 +35,7 @@ class TestCallsBusEventHandler(TestCase):
             dial_echo_manager,
             notifier,
             dnd_synchronizer,
+            Mock(),
         )
 
     def _make_channel(self, channel_id, name):
@@ -181,3 +183,52 @@ class TestCallsBusEventHandler(TestCase):
         self.handler.dnd_synchronizer.synchronize.side_effect = Exception('boom')
 
         assert_that(calling(self.handler._synchronize_dnd), not_(raises(Exception)))
+
+
+class TestAttendedTransferEvent(TestCase):
+    def setUp(self):
+        self.ami = Mock()
+        self.ari = Mock()
+        self.recorder = Mock()
+        self.handler = CallsBusEventHandler(
+            self.ami,
+            self.ari,
+            Mock(),
+            Mock(),
+            Mock(),
+            Mock(),
+            Mock(),
+            Mock(),
+            Mock(),
+            self.recorder,
+        )
+        patcher = patch.object(recording, 'announce_active_recordings')
+        self.replay = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _transfer_event(self, result):
+        return {
+            'Result': result,
+            'TransfereeUniqueid': 'transferee-id',
+            'TransferTargetUniqueid': 'target-id',
+        }
+
+    def test_failed_transfer_replays_and_records_nothing(self):
+        self.handler._attended_transfer(self._transfer_event('Fail'))
+
+        self.replay.assert_not_called()
+        self.recorder.record_in_background.assert_not_called()
+
+    def test_successful_transfer_replays_the_staying_channels(self):
+        self.handler._attended_transfer(self._transfer_event('Success'))
+
+        self.replay.assert_called_once_with(
+            self.ari, self.ami, ['transferee-id', 'target-id']
+        )
+
+    def test_successful_transfer_records_in_the_background(self):
+        event = self._transfer_event('Success')
+
+        self.handler._attended_transfer(event)
+
+        self.recorder.record_in_background.assert_called_once_with(event)

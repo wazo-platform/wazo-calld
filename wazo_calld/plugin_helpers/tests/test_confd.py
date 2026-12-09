@@ -7,8 +7,8 @@ from unittest.mock import Mock
 import requests
 from hamcrest import assert_that, calling, equal_to, raises
 
-from ..confd import Line, get_all_voicemails, get_voicemail
-from ..exceptions import NoSuchVoicemail, WazoConfdUnreachable
+from ..confd import Line, User, get_all_voicemails, get_voicemail
+from ..exceptions import InvalidUserUUID, NoSuchVoicemail, WazoConfdUnreachable
 
 
 class TestLine(TestCase):
@@ -114,5 +114,66 @@ class TestGetAllVoicemails(TestCase):
 
         assert_that(
             calling(get_all_voicemails).with_args(self.confd_client, tenant_uuid='t'),
+            raises(WazoConfdUnreachable),
+        )
+
+
+class TestUserRecordsIncoming(TestCase):
+    def setUp(self):
+        self.confd_client = Mock()
+        self.user = User('user-uuid', self.confd_client, tenant_uuid='tenant-uuid')
+
+    def _settings(self, internal, external):
+        self.confd_client.users.get.return_value = {
+            'call_record_incoming_internal_enabled': internal,
+            'call_record_incoming_external_enabled': external,
+        }
+
+    def test_external_reads_the_external_setting(self):
+        self._settings(internal=False, external=True)
+        assert_that(self.user.records_incoming(external=True), equal_to(True))
+
+        self._settings(internal=True, external=False)
+        assert_that(self.user.records_incoming(external=True), equal_to(False))
+
+    def test_internal_reads_the_internal_setting(self):
+        self._settings(internal=True, external=False)
+        assert_that(self.user.records_incoming(external=False), equal_to(True))
+
+        self._settings(internal=False, external=True)
+        assert_that(self.user.records_incoming(external=False), equal_to(False))
+
+    def test_reads_the_user_in_its_tenant(self):
+        self._settings(internal=False, external=False)
+
+        self.user.records_incoming(external=True)
+
+        self.confd_client.users.get.assert_called_once_with(
+            'user-uuid', tenant_uuid='tenant-uuid'
+        )
+
+    def test_not_found_raises_invalid_user_uuid(self):
+        response = Mock(status_code=404)
+        self.confd_client.users.get.side_effect = requests.HTTPError(response=response)
+
+        assert_that(
+            calling(self.user.records_incoming).with_args(external=True),
+            raises(InvalidUserUUID),
+        )
+
+    def test_other_http_error_is_raised(self):
+        response = Mock(status_code=500)
+        self.confd_client.users.get.side_effect = requests.HTTPError(response=response)
+
+        assert_that(
+            calling(self.user.records_incoming).with_args(external=True),
+            raises(requests.HTTPError),
+        )
+
+    def test_request_exception_raises_confd_unreachable(self):
+        self.confd_client.users.get.side_effect = requests.RequestException
+
+        assert_that(
+            calling(self.user.records_incoming).with_args(external=True),
             raises(WazoConfdUnreachable),
         )

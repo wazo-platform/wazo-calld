@@ -36,6 +36,7 @@ class CallsBusEventHandler:
         dial_echo_manager,
         notifier,
         dnd_synchronizer,
+        attended_transfer_recorder,
     ):
         self.ami = ami
         self.ari = ari
@@ -46,6 +47,7 @@ class CallsBusEventHandler:
         self.dial_echo_manager = dial_echo_manager
         self.notifier = notifier
         self.dnd_synchronizer = dnd_synchronizer
+        self.attended_transfer_recorder = attended_transfer_recorder
 
     def subscribe(self, bus_consumer):
         bus_consumer.subscribe('Newchannel', self._add_sip_call_id)
@@ -379,6 +381,7 @@ class CallsBusEventHandler:
                 event.get('TransferTargetUniqueid'),
             ],
         )
+        self.attended_transfer_recorder.record_in_background(event)
 
     def _mix_monitor_stop(self, event):
         channel_id = event['Uniqueid']
