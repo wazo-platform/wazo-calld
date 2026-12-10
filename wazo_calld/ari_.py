@@ -100,6 +100,7 @@ class CachingRepository:
         self._variable_cache: dict[str, dict[str, dict]] = {}
         self._variable_cache_lock = threading.Lock()
         self._flight: SingleFlight[tuple[str, str], dict] = SingleFlight()
+        self._hung_up: dict[str, float] = {}
         self._last_cache_cleanup = time.time()
 
     def getChannelVar(self, channelId, variable, no_cache=False):
@@ -125,21 +126,19 @@ class CachingRepository:
             return
 
         with self._variable_cache_lock:
-            call_ids = set(self._variable_cache)
-        to_remove = {call_id for call_id in call_ids if float(call_id) < threshold}
-
-        logger.debug('Removing %s calls from the cache', len(to_remove))
-        for call_id in to_remove:
-            self._remove_cached_channel(call_id)
+            to_remove = [c for c in self._variable_cache if float(c) < threshold]
+            logger.debug('Removing %s calls from the cache', len(to_remove))
+            for call_id in to_remove:
+                del self._variable_cache[call_id]
+            self._hung_up = {c: t for c, t in self._hung_up.items() if t >= threshold}
 
         self._last_cache_cleanup = now
 
     def _remove_cached_channel(self, channel_id):
         logger.debug('removing channel %s variable cache', channel_id)
-        # forget first: a read that ends in between must not cache its value
-        self._flight.forget(lambda key: key[0] == channel_id)
         with self._variable_cache_lock:
             self._variable_cache.pop(channel_id, None)
+            self._hung_up.setdefault(channel_id, time.time())
 
     def _get_or_fetch_cached_variable(self, fn, channel_id, variable):
         value = self._get_cached_variable(channel_id, variable)
@@ -147,19 +146,19 @@ class CachingRepository:
             logger.debug('channel variable cache hit on %s %s', channel_id, variable)
             return value
 
-        def fetch():
-            # another read may have cached the value since the check above
-            value = self._get_cached_variable(channel_id, variable)
-            if value is not None:
-                return value
+        return self._flight(
+            (channel_id, variable), lambda: self._fetch(fn, channel_id, variable)
+        )
+
+    def _fetch(self, fn, channel_id, variable):
+        value = self._get_cached_variable(channel_id, variable)
+        if value is None:
             logger.debug('channel variable cache miss on %s %s', channel_id, variable)
-            return fn(channelId=channel_id, variable=variable)
-
-        def store(value):
+            value = fn(channelId=channel_id, variable=variable)
             with self._variable_cache_lock:
-                self._variable_cache.setdefault(channel_id, {})[variable] = value
-
-        return self._flight((channel_id, variable), fetch, on_success=store)
+                if channel_id not in self._hung_up:
+                    self._variable_cache.setdefault(channel_id, {})[variable] = value
+        return value
 
     def _get_cached_variable(self, channel_id, variable):
         channel_cache = self._variable_cache.get(channel_id) or {}
