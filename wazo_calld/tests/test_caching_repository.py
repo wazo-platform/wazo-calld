@@ -13,7 +13,7 @@ from ..ari_ import CachingRepository
 
 TIMEOUT = 10
 FAST = 1
-VARIABLE = 'CHANNEL(pjsip,call-id)'
+VARIABLE = 'WAZO_USER_OUTGOING_CALL'
 
 
 class FakeChannelRepository:

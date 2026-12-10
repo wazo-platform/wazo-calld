@@ -12,7 +12,7 @@ from .helpers.calld import new_call_id
 from .helpers.constants import VALID_TENANT
 from .helpers.wait_strategy import CalldEverythingOkWaitStrategy
 
-SIP_CALL_ID = 'CHANNEL(pjsip,call-id)'
+STUCK_VARIABLE = 'WAZO_USER_OUTGOING_CALL'
 STUCK_READ_SECONDS = 6
 FAST_SECONDS = 2
 
@@ -35,7 +35,7 @@ class TestChannelVariableReadDuringStuckRead(IntegrationTest):
                 self.stuck_id: {
                     'WAZO_TENANT_UUID': VALID_TENANT,
                     'CHANNEL(channeltype)': 'PJSIP',
-                    SIP_CALL_ID: 'stuck-sip-call-id',
+                    STUCK_VARIABLE: 'true',
                 },
                 self.other_id: {'WAZO_TENANT_UUID': VALID_TENANT},
             }
@@ -46,41 +46,41 @@ class TestChannelVariableReadDuringStuckRead(IntegrationTest):
         super().tearDown()
 
     def test_stuck_read_does_not_delay_requests_on_other_channels(self):
-        self._start_stuck_sip_call_id_read(self.stuck_id)
+        self._start_stuck_read(self.stuck_id)
 
         duration = self._timed(self.calld_client.calls.hangup, self.other_id)
 
         assert_that(duration, less_than(FAST_SECONDS))
 
     def test_stuck_read_does_not_delay_other_variables_of_the_channel(self):
-        self._start_stuck_sip_call_id_read(self.stuck_id)
+        self._start_stuck_read(self.stuck_id)
 
         duration = self._timed(self.calld_client.calls.hangup, self.stuck_id)
 
         assert_that(duration, less_than(FAST_SECONDS))
 
     def test_concurrent_reads_of_one_variable_send_one_ari_request(self):
-        self._start_stuck_sip_call_id_read(self.stuck_id)
+        self._start_stuck_read(self.stuck_id)
 
         call = self.calld_client.calls.get_call(self.stuck_id)
 
-        assert_that(call, has_entries(sip_call_id='stuck-sip-call-id'))
-        assert_that(self._sip_call_id_reads(self.stuck_id), has_length(1))
+        assert_that(call, has_entries(is_caller=True))
+        assert_that(self._stuck_variable_reads(self.stuck_id), has_length(1))
 
-    def _start_stuck_sip_call_id_read(self, channel_id):
+    def _start_stuck_read(self, channel_id):
         self.ari.set_channel_variable_delays(
-            {channel_id: {SIP_CALL_ID: STUCK_READ_SECONDS}}
+            {channel_id: {STUCK_VARIABLE: STUCK_READ_SECONDS}}
         )
         self.bus.send_ami_newchannel_event(channel_id)
-        until.true(self._sip_call_id_reads, channel_id, timeout=10)
+        until.true(self._stuck_variable_reads, channel_id, timeout=10)
 
-    def _sip_call_id_reads(self, channel_id):
+    def _stuck_variable_reads(self, channel_id):
         return [
             request
             for request in self.ari.requests()['requests']
             if request['method'] == 'GET'
             and request['path'] == f'/ari/channels/{channel_id}/variable'
-            and ['variable', SIP_CALL_ID] in request['query']
+            and ['variable', STUCK_VARIABLE] in request['query']
         ]
 
     def _wait_for_bus_consumer(self):
@@ -93,7 +93,6 @@ class TestChannelVariableReadDuringStuckRead(IntegrationTest):
                 marker_id: {
                     'WAZO_TENANT_UUID': VALID_TENANT,
                     'CHANNEL(channeltype)': 'PJSIP',
-                    SIP_CALL_ID: 'marker-sip-call-id',
                 }
             }
         )
