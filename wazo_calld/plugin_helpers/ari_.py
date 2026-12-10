@@ -393,7 +393,6 @@ class Channel:
         if protocol_id:
             return protocol_id
 
-        # fallback path for unlikely case of first snapshot without protocol_id defined yet
         logger.debug('channel %s has no protocol_id yet, reading pjsip', self.id)
         try:
             return self.get_var('CHANNEL(pjsip,call-id)')
