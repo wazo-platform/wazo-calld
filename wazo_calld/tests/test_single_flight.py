@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase
 
-from hamcrest import assert_that, calling, contains_exactly, empty, equal_to, raises
+from hamcrest import assert_that, calling, equal_to, raises
 
 from ..single_flight import SingleFlight
 
@@ -39,14 +39,14 @@ class TestSingleFlight(TestCase):
     def tearDown(self):
         self.executor.shutdown(wait=True)
 
-    def _start(self, key, fn, **kwargs):
-        future = self.executor.submit(self.flight, key, fn, **kwargs)
+    def _start(self, key, fn):
+        future = self.executor.submit(self.flight, key, fn)
         assert fn.entered.wait(TIMEOUT)
         return future
 
-    def _join(self, key, fn, **kwargs):
+    def _join(self, key, fn):
         waiters = self.flight.waiters(key)
-        future = self.executor.submit(self.flight, key, fn, **kwargs)
+        future = self.executor.submit(self.flight, key, fn)
         deadline = time.monotonic() + TIMEOUT
         while self.flight.waiters(key) == waiters:
             assert time.monotonic() < deadline, 'caller did not join the flight'
@@ -88,45 +88,6 @@ class TestSingleFlight(TestCase):
         self.flight('k', lambda: 'first')
 
         assert_that(self.flight('k', lambda: 'second'), equal_to('second'))
-
-    def test_on_success_receives_the_result(self):
-        results: list[str] = []
-
-        self.flight('k', lambda: 'value', on_success=results.append)
-
-        assert_that(results, contains_exactly('value'))
-
-    def test_on_success_is_not_called_after_forget(self):
-        results: list[str] = []
-        fn = BlockedCall()
-        flight = self._start('k', fn, on_success=results.append)
-
-        self.flight.forget(lambda key: key == 'k')
-        fn.release.set()
-
-        assert_that(flight.result(TIMEOUT), equal_to('value'))
-        assert_that(results, empty())
-
-    def test_forget_lets_a_new_call_start(self):
-        fn = BlockedCall()
-        self._start('k', fn)
-
-        self.flight.forget(lambda key: key == 'k')
-        new = self.executor.submit(self.flight, 'k', lambda: 'new value')
-
-        assert_that(new.result(FAST), equal_to('new value'))
-        fn.release.set()
-
-    def test_forget_keeps_other_keys(self):
-        results: list[str] = []
-        fn = BlockedCall()
-        flight = self._start('k', fn, on_success=results.append)
-
-        self.flight.forget(lambda key: key == 'other')
-        fn.release.set()
-
-        assert_that(flight.result(TIMEOUT), equal_to('value'))
-        assert_that(results, contains_exactly('value'))
 
     def test_no_flight_is_kept_after_a_call(self):
         self.flight('k', lambda: 'value')

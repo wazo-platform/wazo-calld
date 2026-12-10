@@ -186,33 +186,82 @@ class TestCachingRepository(TestCase):
         assert_that(self.ari.requests_for('1.1', VARIABLE), equal_to(1))
         assert_that(len(self.repository._flight), equal_to(0))
 
-    def test_read_that_misses_while_another_read_ends_sends_no_request(self):
-        checked, other_read_done = threading.Event(), threading.Event()
+    def _start_read_that_waits_after_its_cache_miss(self, channel_id):
+        missed, resume = threading.Event(), threading.Event()
+        test_thread = threading.current_thread()
         get_cached_variable = self.repository._get_cached_variable
 
         def miss_then_wait(channel_id, variable):
             value = get_cached_variable(channel_id, variable)
-            if threading.current_thread().name == 'late' and not checked.is_set():
-                checked.set()
-                other_read_done.wait(TIMEOUT)
+            if threading.current_thread() is not test_thread and not missed.is_set():
+                missed.set()
+                resume.wait(TIMEOUT)
             return value
 
         patcher = patch.object(self.repository, '_get_cached_variable', miss_then_wait)
         patcher.start()
         self.addCleanup(patcher.stop)
-        late = threading.Thread(
-            target=self.repository.getChannelVar,
-            kwargs={'channelId': '1.1', 'variable': VARIABLE},
-            name='late',
+        late = self.executor.submit(
+            self.repository.getChannelVar, channelId=channel_id, variable=VARIABLE
         )
-        late.start()
-        assert checked.wait(TIMEOUT)
-        self.repository.getChannelVar(channelId='1.1', variable=VARIABLE)
-        other_read_done.set()
-        late.join(TIMEOUT)
+        assert missed.wait(TIMEOUT)
+        return late, resume
 
+    def test_read_that_misses_while_another_read_ends_sends_no_request(self):
+        late, resume = self._start_read_that_waits_after_its_cache_miss('1.1')
+        self.repository.getChannelVar(channelId='1.1', variable=VARIABLE)
+
+        resume.set()
+
+        assert_that(late.result(TIMEOUT), equal_to({'value': f'1.1-{VARIABLE}'}))
         assert_that(self.ari.requests_for('1.1', VARIABLE), equal_to(1))
         assert_that(len(self.repository._flight), equal_to(0))
+
+    def test_read_that_misses_before_a_hang_up_does_not_cache_again(self):
+        late, resume = self._start_read_that_waits_after_its_cache_miss('1.1')
+        self.repository.getChannelVar(channelId='1.1', variable=VARIABLE)
+        self.repository.on_hang_up(Channel('1.1'), {})
+
+        resume.set()
+
+        assert_that(late.result(TIMEOUT), equal_to({'value': f'1.1-{VARIABLE}'}))
+        assert_that(self.repository._variable_cache, equal_to({}))
+
+    def test_read_in_flight_at_the_hang_up_of_a_long_call_is_not_cached(self):
+        started = int(time.time()) - 2 * CachingRepository.CHANNEL_CACHE_EXPIRATION
+        long_call_id = f'{started}.1'
+        self.repository._last_cache_cleanup = 0
+        release, stuck = self._start_stuck_read(long_call_id)
+
+        self.repository.on_hang_up(Channel(long_call_id), {})
+        release.set()
+
+        assert_that(
+            stuck.result(TIMEOUT), equal_to({'value': f'{long_call_id}-{VARIABLE}'})
+        )
+        assert_that(self.repository._variable_cache, equal_to({}))
+
+    def test_cleanup_does_not_stop_caching_of_a_live_long_call(self):
+        started = int(time.time()) - 2 * CachingRepository.CHANNEL_CACHE_EXPIRATION
+        long_call_id = f'{started}.1'
+        self.repository.getChannelVar(channelId=long_call_id, variable=VARIABLE)
+        self.repository._last_cache_cleanup = 0
+        self.repository.on_hang_up(Channel('2.2'), {})
+
+        self.repository.getChannelVar(channelId=long_call_id, variable=VARIABLE)
+        self.repository.getChannelVar(channelId=long_call_id, variable=VARIABLE)
+
+        assert_that(self.ari.requests_for(long_call_id, VARIABLE), equal_to(2))
+
+    def test_cleanup_forgets_channels_hung_up_long_ago(self):
+        self.repository.on_hang_up(Channel('1.1'), {})
+        later = time.time() + 2 * CachingRepository.CHANNEL_CACHE_EXPIRATION
+        self.repository._last_cache_cleanup = 0
+
+        with patch('wazo_calld.ari_.time.time', return_value=later):
+            self.repository.on_hang_up(Channel('2.2'), {})
+
+        assert_that(self.repository._hung_up, equal_to({'2.2': later}))
 
     def test_read_that_ends_after_hang_up_is_not_cached(self):
         release, stuck = self._start_stuck_read('1.1')
