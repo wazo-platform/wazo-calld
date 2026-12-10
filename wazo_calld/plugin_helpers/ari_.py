@@ -380,7 +380,7 @@ class Channel:
     def sip_call_id_unsafe(self):
         '''This method expects a SIP channel'''
         # NOTE(clanglois): The channel snapshot protocol_id is the SIP Call-ID.
-        # CHANNEL(pjsip, call-id) is a costlier read path
+        # CHANNEL(pjsip,call-id) is a costlier read path
         # which is vulnerable to priority inversion in asterisk scheduling
         # https://github.com/asterisk/asterisk/issues/2280
         snapshot = self._snapshot
