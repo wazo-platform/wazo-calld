@@ -743,6 +743,17 @@ class TestPSTNFallback(TestCase):
         assert isinstance(fallback, PSTNFallbackPending)
         assert fallback.timer is second_timer
 
+    def test_second_push_without_fallback_cancels_previous_timer(self):
+        first_timer = Mock()
+        self.timer_cls.return_value = first_timer
+
+        self._send_push(user_uuid='first-user-uuid')
+        self._send_push(user_uuid='second-user-uuid', mobile_fallback_enabled=False)
+
+        first_timer.cancel.assert_called_once()
+        fallback = self.service._pstn_fallbacks['call-id']
+        assert isinstance(fallback, PSTNFallbackCancelled)
+
     def test_pstn_fallback_timer_uses_configured_min_and_factor(self):
         service = DialMobileService(
             self.ari,
