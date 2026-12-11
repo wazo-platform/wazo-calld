@@ -116,9 +116,10 @@ class PSTNFallbackPending:
 
     call_id: str
     timer: threading.Timer
+    endpoint: str
 
     def triggering(self) -> 'PSTNFallbackTriggering':
-        return PSTNFallbackTriggering(call_id=self.call_id)
+        return PSTNFallbackTriggering(call_id=self.call_id, endpoint=self.endpoint)
 
     def cancelled(self) -> 'PSTNFallbackCancelled':
         return PSTNFallbackCancelled(call_id=self.call_id)
@@ -129,6 +130,7 @@ class PSTNFallbackTriggering:
     """Timer fired, but PSTN call not yet dispatched"""
 
     call_id: str
+    endpoint: str
 
     def dialing(self, channel_id: str) -> 'PSTNFallbackDialing':
         return PSTNFallbackDialing(call_id=self.call_id, channel_id=channel_id)
@@ -379,14 +381,12 @@ class DialMobileService:
         notifier,
         amid_client,
         auth_client,
-        confd_client,
         pstn_fallback_min_timeout: float = DEFAULT_PSTN_FALLBACK_MIN_TIMEOUT,
         pstn_fallback_ring_timeout_factor: float = DEFAULT_PSTN_FALLBACK_RING_TIMEOUT_FACTOR,
     ):
         self._ari = ari.client
         self._auth_client = auth_client
         self._amid_client = amid_client
-        self._confd_client = confd_client
         self._contact_dialers: dict[str, _ContactDialer] = {}
         self._dialers_by_aor: dict[str, set[_ContactDialer]] = {}
         self._caller_channel_leg_by_bridge: dict[str, str] = {}
@@ -687,6 +687,9 @@ class DialMobileService:
         ring_timeout,
         origin_call_id,
         push_mobile_timestamp,
+        mobile_fallback_enabled,
+        mobile_phone_number,
+        line_context,
     ):
         payload = {
             'peer_caller_id_number': caller_id_number,
@@ -711,55 +714,40 @@ class DialMobileService:
 
             self._call_ring_time[origin_call_id] = ring_timeout
 
-        pstn_fallback_enabled = self._pstn_fallback_eligible(user_uuid, tenant_uuid)
-        with lock:
-            match self._incoming_calls.get(origin_call_id):
-                case IncomingCallPending():
-                    logger.info(
-                        'call %s: Sending incoming call push notification',
-                        origin_call_id,
-                    )
-                    self._notifier.push_notification(payload, tenant_uuid, user_uuid)
-                    self._incoming_calls[origin_call_id] = pending.notified()
-                case _:
-                    logger.info(
-                        'call %s cancelled before sending out push notification, aborting',
-                        origin_call_id,
-                    )
-                    return
-
-            if pstn_fallback_enabled:
-                fallback_timeout = max(
-                    self._pstn_fallback_min_timeout,
-                    self._pstn_fallback_ring_timeout_factor * int(ring_timeout),
-                )
-                timer = threading.Timer(
-                    fallback_timeout, self._pstn_fallback, args=[origin_call_id]
-                )
-                self._pstn_fallbacks[origin_call_id] = PSTNFallbackPending(
-                    call_id=origin_call_id, timer=timer
-                )
-                logger.info(
-                    'call %s: Arming PSTN fallback timer with timeout=%d',
-                    origin_call_id,
-                    fallback_timeout,
-                )
-                timer.start()
-
-    def _pstn_fallback_eligible(self, user_uuid: str, tenant_uuid: str) -> bool:
-        try:
-            user = self._confd_client.users.get(user_uuid, tenant_uuid=tenant_uuid)
-        except (HTTPError, RequestException) as e:
-            logger.warning(
-                'PSTN fallback eligibility lookup failed for user %s: %s; '
-                'arming fallback timer optimistically',
-                user_uuid,
-                e,
+            logger.info(
+                'call %s: Sending incoming call push notification',
+                origin_call_id,
             )
-            return True
-        return bool(
-            user.get('mobile_fallback_enabled') and user.get('mobile_phone_number')
-        )
+            self._notifier.push_notification(payload, tenant_uuid, user_uuid)
+            self._incoming_calls[origin_call_id] = pending.notified()
+
+            # legs ringing several users share the call's linkedid
+            match self._pstn_fallbacks.get(origin_call_id):
+                case PSTNFallbackPending() as previous:
+                    previous.timer.cancel()
+                    self._pstn_fallbacks[origin_call_id] = previous.cancelled()
+
+            if not (mobile_fallback_enabled and mobile_phone_number and line_context):
+                return
+
+            fallback_timeout = max(
+                self._pstn_fallback_min_timeout,
+                self._pstn_fallback_ring_timeout_factor * int(ring_timeout),
+            )
+            timer = threading.Timer(
+                fallback_timeout, self._pstn_fallback, args=[origin_call_id]
+            )
+            self._pstn_fallbacks[origin_call_id] = PSTNFallbackPending(
+                call_id=origin_call_id,
+                timer=timer,
+                endpoint=f'Local/{mobile_phone_number}@{line_context}',
+            )
+            logger.info(
+                'call %s: Arming PSTN fallback timer with timeout=%d',
+                origin_call_id,
+                fallback_timeout,
+            )
+            timer.start()
 
     def _cancel_pstn_fallback(self, call_id: str) -> None:
         lock = self._call_locks.get(call_id)
@@ -795,9 +783,8 @@ class DialMobileService:
                     self._hangup_pstn_channel(channel_id)
                     self._pstn_fallbacks[call_id] = current.cancelled()
                 case PSTNFallbackTriggering() as current:
-                    # `_pstn_fallback` is in its (lock-free) Phase 2 —
-                    # confd lookups and channel checks. Marking the state
-                    # Cancelled tells the Phase 3 re-check to abort.
+                    # `_pstn_fallback` is in its (lock-free) Phase 2 — channel checks.
+                    # Marking the state Cancelled tells the Phase 3 re-check to abort.
                     logger.debug(
                         'cancelling PSTN fallback for call %s while in triggering state',
                         call_id,
@@ -832,15 +819,6 @@ class DialMobileService:
                         incoming_call.user_uuid,
                     )
                     self._incoming_calls[call_id] = incoming_call.push_cancelled()
-                case IncomingCallPending():
-                    # Push not yet sent (very tight race during send_push_notification);
-                    # record the cancellation without dispatching one.
-                    logger.debug(
-                        'cancel_push_mobile: push not yet sent for call %s, '
-                        'recording cancellation',
-                        call_id,
-                    )
-                    self._incoming_calls[call_id] = incoming_call.push_cancelled()
                 case None:
                     logger.warning(
                         'cancel_push_mobile: no mobile push state for call_id %s',
@@ -861,13 +839,6 @@ class DialMobileService:
                     )
                 case IncomingCallNotified():
                     self._incoming_calls[call_id] = incoming_call.received()
-                case IncomingCallPending():
-                    logger.warning(
-                        'complete_pending_push_mobile: completing before push was '
-                        'sent for call %s',
-                        call_id,
-                    )
-                    self._incoming_calls[call_id] = incoming_call.notified().received()
                 case None:
                     logger.warning(
                         'complete_pending_push_mobile: no incoming call for call_id %s',
@@ -959,7 +930,7 @@ class DialMobileService:
                     )
                     return
 
-        # Phase 2: slow path (confd lookups, channel checks). No lock
+        # Phase 2: slow path (channel checks). No lock
         # held; state is observably Triggering. Any early exit raises
         # `_PSTNFallbackAbort`, which the handler turns into a
         # Triggering → Cancelled transition.
@@ -974,56 +945,6 @@ class DialMobileService:
                         type(pending).__name__ if pending else None,
                     )
                     raise _PSTNFallbackAbort
-
-            try:
-                user = self._confd_client.users.get(
-                    pending.user_uuid, tenant_uuid=pending.tenant_uuid
-                )
-            except (HTTPError, RequestException) as e:
-                logger.error(
-                    'PSTN fallback: cannot fetch user %s: %s',
-                    pending.user_uuid,
-                    e,
-                )
-                raise _PSTNFallbackAbort from e
-
-            if not user.get('mobile_fallback_enabled'):
-                logger.info(
-                    'PSTN fallback: user %s has mobile fallback disabled, skipping',
-                    pending.user_uuid,
-                )
-                raise _PSTNFallbackAbort
-
-            mobile_phone_number = user.get('mobile_phone_number')
-            if not mobile_phone_number:
-                logger.info(
-                    'PSTN fallback: user %s has no mobile_phone_number, skipping',
-                    pending.user_uuid,
-                )
-                raise _PSTNFallbackAbort
-
-            # get user's dialplan context for outbound dialing; use the main line's context
-            lines = user.get('lines', [])
-            if not lines:
-                logger.warning(
-                    'PSTN fallback: user %s has no lines, skipping',
-                    pending.user_uuid,
-                )
-                raise _PSTNFallbackAbort
-
-            try:
-                line = self._confd_client.lines.get(
-                    lines[0]['id'], tenant_uuid=pending.tenant_uuid
-                )
-            except (HTTPError, RequestException) as e:
-                logger.error(
-                    'PSTN fallback: cannot fetch line for user %s: %s',
-                    pending.user_uuid,
-                    e,
-                )
-                raise _PSTNFallbackAbort from e
-
-            user_context = line['context']
 
             future_bridge_uuid = self._bridge_uuid_by_origin_call_id.get(
                 pending.origin_call_id
@@ -1066,18 +987,14 @@ class DialMobileService:
                 match self._pstn_fallbacks.get(call_id):
                     case PSTNFallbackTriggering() as triggering:
                         logger.info(
-                            'PSTN fallback: originating Local/%s@%s for user %s '
-                            '(call %s)',
-                            mobile_phone_number,
-                            user_context,
+                            'PSTN fallback: originating %s for user %s (call %s)',
+                            triggering.endpoint,
                             pending.user_uuid,
                             call_id,
                         )
                         try:
                             pstn_channel = self._ari.channels.originate(
-                                endpoint=(
-                                    f'Local/{mobile_phone_number}@{user_context}'
-                                ),
+                                endpoint=triggering.endpoint,
                                 app='dial_mobile',
                                 appArgs=['join', future_bridge_uuid],
                                 callerId=caller_id,

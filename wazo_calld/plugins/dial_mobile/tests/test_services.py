@@ -15,7 +15,6 @@ from ..notifier import Notifier
 from ..services import (
     DialMobileService,
     IncomingCallNotified,
-    IncomingCallPending,
     IncomingCallPushCancelled,
     IncomingCallReceived,
     PSTNFallbackCancelled,
@@ -24,6 +23,8 @@ from ..services import (
     _ContactDialer,
     _NoSuchChannel,
 )
+
+ENDPOINT = 'Local/+33123456789@my-outbound-context'
 
 
 class DialerTestCase(TestCase):
@@ -221,14 +222,12 @@ class DialMobileServiceTestCase(DialerTestCase):
         self.ari.client = self.ari_client = Mock()
         self.amid_client = Mock()
         self.auth_client = Mock()
-        self.confd_client = Mock()
         self.notifier = Mock(Notifier)
         self.service = DialMobileService(
             self.ari,
             self.notifier,
             self.amid_client,
             self.auth_client,
-            self.confd_client,
         )
         self.channel_id = '1234567890.42'
         self.aor = 'foobar'
@@ -346,7 +345,7 @@ class DialMobileServiceTestCase(DialerTestCase):
         # (origin_call_id), which here is self.origin_channel_id.
         timer = Mock()
         self.service._pstn_fallbacks[self.origin_channel_id] = PSTNFallbackPending(
-            call_id=self.origin_channel_id, timer=timer
+            call_id=self.origin_channel_id, timer=timer, endpoint=ENDPOINT
         )
         self.service._call_locks[self.origin_channel_id] = threading.RLock()
         # mock cancel_push_mobile so it does NOT cancel the timer — proves
@@ -389,13 +388,11 @@ class TestCancelPushNotification(TestCase):
         self.notifier = Mock(Notifier)
         self.amid_client = Mock()
         self.auth_client = Mock()
-        self.confd_client = Mock()
         self.service = DialMobileService(
             self.ari,
             self.notifier,
             self.amid_client,
             self.auth_client,
-            self.confd_client,
         )
 
     def _make_notified(self):
@@ -427,24 +424,6 @@ class TestCancelPushNotification(TestCase):
             self.service._incoming_calls[s.call_id], IncomingCallPushCancelled
         )
 
-    def test_cancel_push_mobile_transitions_pending_directly_to_cancelled(self):
-        # The Pending → Cancelled transition must be direct (no push to
-        # cancel, since none was sent yet).
-        self.service._incoming_calls[s.call_id] = IncomingCallPending(
-            call_id=s.call_id,
-            tenant_uuid=s.tenant_uuid,
-            user_uuid=s.user_uuid,
-            origin_call_id=s.call_id,
-            payload={},
-        )
-
-        self.service.cancel_push_mobile(s.call_id)
-
-        self.notifier.cancel_push_notification.assert_not_called()
-        assert isinstance(
-            self.service._incoming_calls[s.call_id], IncomingCallPushCancelled
-        )
-
     def test_cancel_push_mobile_terminal_state_is_idempotent(self):
         self.service._incoming_calls[s.call_id] = self._make_notified().push_cancelled()
 
@@ -452,8 +431,7 @@ class TestCancelPushNotification(TestCase):
         # Already terminal — no second cancellation dispatched.
         self.notifier.cancel_push_notification.assert_not_called()
 
-    @patch('wazo_calld.plugins.dial_mobile.services.threading.Timer')
-    def test_that_original_payload_is_sent_when_canceling(self, _mock_timer):
+    def test_that_original_payload_is_sent_when_canceling(self):
         self.service.send_push_notification(
             s.tenant_uuid,
             s.user_uuid,
@@ -465,6 +443,9 @@ class TestCancelPushNotification(TestCase):
             30,
             s.call_id,
             s.push_mobile_timestamp,
+            mobile_fallback_enabled=False,
+            mobile_phone_number='',
+            line_context='',
         )
 
         payload = self.notifier.push_notification.call_args_list[0][0][0]
@@ -483,13 +464,11 @@ class TestJoinBridgePushResolution(TestCase):
         self.notifier = Mock(Notifier)
         self.amid_client = Mock()
         self.auth_client = Mock()
-        self.confd_client = Mock()
         self.service = DialMobileService(
             self.ari,
             self.notifier,
             self.amid_client,
             self.auth_client,
-            self.confd_client,
         )
 
     def _make_notified(self):
@@ -660,29 +639,18 @@ class TestPSTNFallback(TestCase):
         self.notifier = Mock(Notifier)
         self.amid_client = Mock()
         self.auth_client = Mock()
-        self.confd_client = Mock()
         self.service = DialMobileService(
             self.ari,
             self.notifier,
             self.amid_client,
             self.auth_client,
-            self.confd_client,
         )
+        timer_patcher = patch('wazo_calld.plugins.dial_mobile.services.threading.Timer')
+        self.timer_cls = timer_patcher.start()
+        self.addCleanup(timer_patcher.stop)
 
     def _make_notified(self, call_id='call-id', origin_call_id='call-id'):
         return IncomingCallNotified(
-            call_id=call_id,
-            tenant_uuid='tenant-uuid',
-            user_uuid='user-uuid',
-            origin_call_id=origin_call_id,
-            payload={
-                'peer_caller_id_name': 'Alice',
-                'peer_caller_id_number': '101',
-            },
-        )
-
-    def _make_pending(self, call_id='call-id', origin_call_id='call-id'):
-        return IncomingCallPending(
             call_id=call_id,
             tenant_uuid='tenant-uuid',
             user_uuid='user-uuid',
@@ -705,6 +673,9 @@ class TestPSTNFallback(TestCase):
             'ring_timeout': 30,
             'origin_call_id': 'call-id',
             'push_mobile_timestamp': 'ts',
+            'mobile_fallback_enabled': True,
+            'mobile_phone_number': '+33123456789',
+            'line_context': 'my-outbound-context',
         }
         kwargs.update(overrides)
         self.service.send_push_notification(**kwargs)
@@ -713,11 +684,6 @@ class TestPSTNFallback(TestCase):
         # Internal state must be keyed by the call's linkedid
         # (origin_call_id) so the bus-consumer paths — which only know the
         # linkedid — can look up the state created by send_push_notification.
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': False,
-            'mobile_phone_number': None,
-        }
-
         self._send_push(call_id='channel-uniqueid', origin_call_id='call-linkedid')
 
         assert 'call-linkedid' in self.service._incoming_calls
@@ -727,13 +693,7 @@ class TestPSTNFallback(TestCase):
 
     def test_pstn_fallback_state_keyed_by_origin_call_id(self):
         # Same invariant for the PSTN fallback state machine.
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': '+33123456789',
-        }
-
-        with patch('wazo_calld.plugins.dial_mobile.services.threading.Timer'):
-            self._send_push(call_id='channel-uniqueid', origin_call_id='call-linkedid')
+        self._send_push(call_id='channel-uniqueid', origin_call_id='call-linkedid')
 
         assert 'call-linkedid' in self.service._pstn_fallbacks
         assert 'channel-uniqueid' not in self.service._pstn_fallbacks
@@ -743,10 +703,6 @@ class TestPSTNFallback(TestCase):
         # cancelling. Even when the Pushmobile event's Uniqueid differs
         # from the Linkedid, cancel_push_mobile(linkedid) must dispatch
         # the cancellation.
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': False,
-            'mobile_phone_number': None,
-        }
         self._send_push(call_id='channel-uniqueid', origin_call_id='call-linkedid')
 
         self.service.cancel_push_mobile('call-linkedid')
@@ -754,10 +710,6 @@ class TestPSTNFallback(TestCase):
         self.notifier.cancel_push_notification.assert_called_once()
 
     def test_complete_pending_push_mobile_called_with_linkedid_finds_state(self):
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': False,
-            'mobile_phone_number': None,
-        }
         self._send_push(call_id='channel-uniqueid', origin_call_id='call-linkedid')
 
         self.service.complete_pending_push_mobile('call-linkedid')
@@ -767,38 +719,50 @@ class TestPSTNFallback(TestCase):
             self.service._incoming_calls['call-linkedid'], IncomingCallReceived
         )
 
-    @patch('wazo_calld.plugins.dial_mobile.services.threading.Timer')
-    def test_pstn_fallback_timer_starts_on_push_notification(self, mock_timer_cls):
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': '+33123456789',
-        }
-
+    def test_pstn_fallback_timer_starts_on_push_notification(self):
         self._send_push()
 
-        mock_timer_cls.assert_called_once_with(
+        self.timer_cls.assert_called_once_with(
             15.0, self.service._pstn_fallback, args=['call-id']
         )
-        mock_timer_cls.return_value.start.assert_called_once()
-        assert isinstance(
-            self.service._pstn_fallbacks.get('call-id'), PSTNFallbackPending
-        )
+        self.timer_cls.return_value.start.assert_called_once()
+        fallback = self.service._pstn_fallbacks.get('call-id')
+        assert isinstance(fallback, PSTNFallbackPending)
+        assert fallback.endpoint == ENDPOINT
 
-    @patch('wazo_calld.plugins.dial_mobile.services.threading.Timer')
-    def test_pstn_fallback_timer_uses_configured_min_and_factor(self, mock_timer_cls):
+    def test_second_push_for_same_call_cancels_previous_timer(self):
+        first_timer, second_timer = Mock(), Mock()
+        self.timer_cls.side_effect = [first_timer, second_timer]
+
+        self._send_push(user_uuid='first-user-uuid')
+        self._send_push(user_uuid='second-user-uuid')
+
+        first_timer.cancel.assert_called_once()
+        second_timer.cancel.assert_not_called()
+        fallback = self.service._pstn_fallbacks['call-id']
+        assert isinstance(fallback, PSTNFallbackPending)
+        assert fallback.timer is second_timer
+
+    def test_second_push_without_fallback_cancels_previous_timer(self):
+        first_timer = Mock()
+        self.timer_cls.return_value = first_timer
+
+        self._send_push(user_uuid='first-user-uuid')
+        self._send_push(user_uuid='second-user-uuid', mobile_fallback_enabled=False)
+
+        first_timer.cancel.assert_called_once()
+        fallback = self.service._pstn_fallbacks['call-id']
+        assert isinstance(fallback, PSTNFallbackCancelled)
+
+    def test_pstn_fallback_timer_uses_configured_min_and_factor(self):
         service = DialMobileService(
             self.ari,
             self.notifier,
             self.amid_client,
             self.auth_client,
-            self.confd_client,
             pstn_fallback_min_timeout=1.0,
             pstn_fallback_ring_timeout_factor=0.05,
         )
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': '+33123456789',
-        }
 
         service.send_push_notification(
             tenant_uuid='t-uuid',
@@ -811,10 +775,13 @@ class TestPSTNFallback(TestCase):
             ring_timeout=20,
             origin_call_id='call-id',
             push_mobile_timestamp='ts',
+            mobile_fallback_enabled=True,
+            mobile_phone_number='+33123456789',
+            line_context='my-outbound-context',
         )
 
         # max(1.0, 0.05 * 20) == 1.0
-        mock_timer_cls.assert_called_once_with(
+        self.timer_cls.assert_called_once_with(
             1.0, service._pstn_fallback, args=['call-id']
         )
 
@@ -822,12 +789,7 @@ class TestPSTNFallback(TestCase):
         # The per-call lock must be created on every push so concurrent
         # IncomingCall transitions can be serialized, even when no PSTN
         # fallback is armed for the call.
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': False,
-            'mobile_phone_number': None,
-        }
-
-        self._send_push()
+        self._send_push(mobile_fallback_enabled=False)
 
         assert 'call-id' in self.service._call_locks
 
@@ -836,10 +798,6 @@ class TestPSTNFallback(TestCase):
         # mutual exclusion; if a second push call for the same id
         # somehow arrived, it must not replace the lock another thread
         # may currently be holding.
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': False,
-            'mobile_phone_number': None,
-        }
         self._send_push()
         first_lock = self.service._call_locks['call-id']
 
@@ -848,79 +806,31 @@ class TestPSTNFallback(TestCase):
 
         assert first_lock is second_lock
 
-    def test_push_not_sent_when_cancelled_during_eligibility_lookup(self):
-        # Race: caller hangs up while send_push_notification has released
-        # the per-call lock to query confd for fallback eligibility. The
-        # concurrent cancel_push_mobile must take effect — the push must
-        # not be dispatched and the Cancelled state must not be overwritten.
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': False,
-            'mobile_phone_number': None,
-        }
+    def test_pstn_fallback_timer_skipped_when_disabled(self):
+        self._send_push(mobile_fallback_enabled=False)
 
-        real_eligible = self.service._pstn_fallback_eligible
+        self.notifier.push_notification.assert_called_once()
+        self.timer_cls.assert_not_called()
+        assert 'call-id' not in self.service._pstn_fallbacks
 
-        def cancel_then_eligible(user_uuid, tenant_uuid):
-            self.service.cancel_push_mobile('call-id')
-            return real_eligible(user_uuid, tenant_uuid)
+    def test_pstn_fallback_timer_skipped_when_no_mobile_number(self):
+        self._send_push(mobile_phone_number='')
 
-        with patch.object(
-            self.service,
-            '_pstn_fallback_eligible',
-            side_effect=cancel_then_eligible,
-        ):
-            self._send_push()
+        self.notifier.push_notification.assert_called_once()
+        self.timer_cls.assert_not_called()
+        assert 'call-id' not in self.service._pstn_fallbacks
 
-        self.notifier.push_notification.assert_not_called()
-        assert isinstance(
-            self.service._incoming_calls['call-id'], IncomingCallPushCancelled
-        )
+    def test_pstn_fallback_timer_skipped_when_no_line_context(self):
+        self._send_push(line_context='')
 
-    @patch('wazo_calld.plugins.dial_mobile.services.threading.Timer')
-    def test_pstn_fallback_timer_skipped_when_disabled(self, mock_timer_cls):
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': False,
-            'mobile_phone_number': '+33123456789',
-        }
-
-        self._send_push()
-
-        mock_timer_cls.assert_not_called()
-        assert not isinstance(
-            self.service._pstn_fallbacks.get('call-id'), PSTNFallbackPending
-        )
-
-    @patch('wazo_calld.plugins.dial_mobile.services.threading.Timer')
-    def test_pstn_fallback_timer_skipped_when_no_mobile_number(self, mock_timer_cls):
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': None,
-        }
-
-        self._send_push()
-
-        mock_timer_cls.assert_not_called()
-        assert not isinstance(
-            self.service._pstn_fallbacks.get('call-id'), PSTNFallbackPending
-        )
-
-    @patch('wazo_calld.plugins.dial_mobile.services.threading.Timer')
-    def test_pstn_fallback_timer_armed_on_confd_error(self, mock_timer_cls):
-        # If we can't determine eligibility, preserve the existing behavior:
-        # arm the timer and let _pstn_fallback handle the re-check.
-        self.confd_client.users.get.side_effect = requests.HTTPError()
-
-        self._send_push()
-
-        mock_timer_cls.assert_called_once()
-        assert isinstance(
-            self.service._pstn_fallbacks.get('call-id'), PSTNFallbackPending
-        )
+        self.notifier.push_notification.assert_called_once()
+        self.timer_cls.assert_not_called()
+        assert 'call-id' not in self.service._pstn_fallbacks
 
     def test_cancel_push_does_not_touch_pstn_timer(self):
         timer = Mock()
         self.service._pstn_fallbacks['call-id'] = PSTNFallbackPending(
-            call_id='call-id', timer=timer
+            call_id='call-id', timer=timer, endpoint=ENDPOINT
         )
         self.service._call_locks['call-id'] = threading.RLock()
         self.service._incoming_calls['call-id'] = self._make_notified()
@@ -932,17 +842,10 @@ class TestPSTNFallback(TestCase):
             self.service._pstn_fallbacks.get('call-id'), PSTNFallbackPending
         )
 
-    def test_cancel_push_noop_when_pending_not_notified(self):
-        self.service._incoming_calls['call-id'] = self._make_pending()
-
-        self.service.cancel_push_mobile('call-id')
-
-        self.notifier.cancel_push_notification.assert_not_called()
-
     def test_pstn_fallback_timer_cancelled_on_join_bridge(self):
         timer = Mock()
         self.service._pstn_fallbacks['call-id'] = PSTNFallbackPending(
-            call_id='call-id', timer=timer
+            call_id='call-id', timer=timer, endpoint=ENDPOINT
         )
         self.service._call_locks['call-id'] = threading.RLock()
         self.service._origin_call_id_by_bridge_uuid['bridge-uuid'] = 'call-id'
@@ -960,51 +863,19 @@ class TestPSTNFallback(TestCase):
 
         self.ari_client.channels.originate.assert_not_called()
 
-    def test_pstn_fallback_noop_when_fallback_disabled(self):
-        self.service._incoming_calls['call-id'] = self._make_notified()
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': False,
-            'mobile_phone_number': '+33123456789',
-            'lines': [{'id': 42}],
-        }
-
-        self.service._pstn_fallback('call-id')
-
-        self.ari_client.channels.originate.assert_not_called()
-
-    def test_pstn_fallback_noop_when_no_mobile_number(self):
-        self.service._incoming_calls['call-id'] = self._make_notified()
-        self.service._bridge_uuid_by_origin_call_id['call-id'] = 'bridge-uuid'
-        self.service._caller_channel_leg_by_bridge['bridge-uuid'] = 'caller-ch'
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': None,
-            'lines': [],
-        }
-
-        self.service._pstn_fallback('call-id')
-
-        self.ari_client.channels.originate.assert_not_called()
-
     def test_pstn_fallback_originates_local_channel(self):
         self.service._incoming_calls['call-id'] = self._make_notified()
         self.service._bridge_uuid_by_origin_call_id['call-id'] = 'bridge-uuid'
         self.service._caller_channel_leg_by_bridge['bridge-uuid'] = 'caller-ch'
         self.service._pstn_fallbacks['call-id'] = PSTNFallbackPending(
-            call_id='call-id', timer=Mock()
+            call_id='call-id', timer=Mock(), endpoint=ENDPOINT
         )
         self.service._call_locks['call-id'] = threading.RLock()
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': '+33123456789',
-            'lines': [{'id': 42}],
-        }
-        self.confd_client.lines.get.return_value = {'context': 'my-outbound-context'}
 
         self.service._pstn_fallback('call-id')
 
         self.ari_client.channels.originate.assert_called_once_with(
-            endpoint='Local/+33123456789@my-outbound-context',
+            endpoint=ENDPOINT,
             app='dial_mobile',
             appArgs=['join', 'bridge-uuid'],
             callerId='"Alice" <101>',
@@ -1049,15 +920,9 @@ class TestPSTNFallback(TestCase):
         self.service._bridge_uuid_by_origin_call_id['call-id'] = 'bridge-uuid'
         self.service._caller_channel_leg_by_bridge['bridge-uuid'] = 'caller-ch'
         self.service._pstn_fallbacks['call-id'] = PSTNFallbackPending(
-            call_id='call-id', timer=Mock()
+            call_id='call-id', timer=Mock(), endpoint=ENDPOINT
         )
         self.service._call_locks['call-id'] = threading.RLock()
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': '+33123456789',
-            'lines': [{'id': 42}],
-        }
-        self.confd_client.lines.get.return_value = {'context': 'my-outbound-context'}
         originated_channel = Mock()
         originated_channel.id = 'pstn-channel-id'
         self.ari_client.channels.originate.return_value = originated_channel
@@ -1181,7 +1046,7 @@ class TestPSTNFallback(TestCase):
         # the PSTN fallback must be cancelled.
         timer = Mock()
         self.service._pstn_fallbacks['call-id'] = PSTNFallbackPending(
-            call_id='call-id', timer=timer
+            call_id='call-id', timer=timer, endpoint=ENDPOINT
         )
         self.service._call_locks['call-id'] = threading.RLock()
 
@@ -1206,15 +1071,9 @@ class TestPSTNFallback(TestCase):
         self.service._bridge_uuid_by_origin_call_id['call-id'] = 'bridge-uuid'
         self.service._caller_channel_leg_by_bridge['bridge-uuid'] = 'caller-ch'
         self.service._pstn_fallbacks['call-id'] = PSTNFallbackPending(
-            call_id='call-id', timer=Mock()
+            call_id='call-id', timer=Mock(), endpoint=ENDPOINT
         )
         self.service._call_locks['call-id'] = threading.RLock()
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': '+33123456789',
-            'lines': [{'id': 42}],
-        }
-        self.confd_client.lines.get.return_value = {'context': 'my-outbound-context'}
 
     def test_pstn_fallback_aborts_when_cancelled(self):
         # _cancel_pstn_fallback was called before _pstn_fallback could reach
@@ -1317,10 +1176,10 @@ class TestPSTNFallback(TestCase):
         timer_a = Mock()
         timer_b = Mock()
         self.service._pstn_fallbacks['call-a'] = PSTNFallbackPending(
-            call_id='call-a', timer=timer_a
+            call_id='call-a', timer=timer_a, endpoint=ENDPOINT
         )
         self.service._pstn_fallbacks['call-b'] = PSTNFallbackPending(
-            call_id='call-b', timer=timer_b
+            call_id='call-b', timer=timer_b, endpoint=ENDPOINT
         )
 
         self.service.on_calld_stopping()
@@ -1332,7 +1191,7 @@ class TestPSTNFallback(TestCase):
     def test_cancel_pstn_fallback_transitions_pending_to_cancelled(self):
         timer = Mock()
         self.service._pstn_fallbacks['call-id'] = PSTNFallbackPending(
-            call_id='call-id', timer=timer
+            call_id='call-id', timer=timer, endpoint=ENDPOINT
         )
         self.service._call_locks['call-id'] = threading.RLock()
 
@@ -1347,12 +1206,6 @@ class TestPSTNFallback(TestCase):
         self.service._incoming_calls['call-id'] = self._make_notified()
         self.service._bridge_uuid_by_origin_call_id['call-id'] = 'bridge-uuid'
         self.service._caller_channel_leg_by_bridge['bridge-uuid'] = 'caller-ch'
-        self.confd_client.users.get.return_value = {
-            'mobile_fallback_enabled': True,
-            'mobile_phone_number': '+33123456789',
-            'lines': [{'id': 42}],
-        }
-        self.confd_client.lines.get.return_value = {'context': 'my-outbound-context'}
         self.ari_client.channels.get.side_effect = ARINotFound(
             s.ari_client, s.original_error
         )

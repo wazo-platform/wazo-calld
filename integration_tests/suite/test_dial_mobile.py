@@ -9,7 +9,6 @@ from ari.exceptions import ARINotFound
 from hamcrest import assert_that, has_entries, has_item
 from wazo_test_helpers import until
 
-from .helpers.confd import MockLine, MockUser
 from .helpers.constants import ENDPOINT_AUTOANSWER
 from .helpers.real_asterisk import RealAsteriskIntegrationTest
 
@@ -19,10 +18,6 @@ _TEST_TENANT_UUID = 'some-tenant-uuid'
 
 class TestDialMobile(RealAsteriskIntegrationTest):
     asset = 'real_asterisk'
-
-    def setUp(self):
-        super().setUp()
-        self.confd.reset()
 
     def test_that_dial_mobile_join_with_no_bridge_does_not_block(self):
         unknown_bridge_id = str(uuid4())
@@ -97,6 +92,9 @@ class TestDialMobile(RealAsteriskIntegrationTest):
                     'WAZO_RING_TIME': '200',
                     'WAZO_VIDEO_ENABLED': '0',
                     'WAZO_TIMESTAMP': '2026-01-01T00:00:00.000+00:00',
+                    'WAZO_DST_MOBILE_FALLBACK_ENABLED': '0',
+                    'WAZO_DST_MOBILE_PHONE_NUMBER': '',
+                    'WAZO_DST_LINE_CONTEXT': '',
                     'ConnectedLineName': '',
                     'ConnectedLineNum': '',
                     'Priority': '1',
@@ -159,7 +157,9 @@ class TestDialMobile(RealAsteriskIntegrationTest):
         )
         return chan
 
-    def _publish_pushmobile(self, chan, call_id, ring_time='20'):
+    def _publish_pushmobile(
+        self, chan, call_id, ring_time='20', mobile_fallback_enabled=False
+    ):
         self.bus.publish(
             {
                 'data': {
@@ -180,6 +180,11 @@ class TestDialMobile(RealAsteriskIntegrationTest):
                     'WAZO_RING_TIME': ring_time,
                     'WAZO_VIDEO_ENABLED': '0',
                     'WAZO_TIMESTAMP': '2026-01-01T00:00:00.000+00:00',
+                    'WAZO_DST_MOBILE_FALLBACK_ENABLED': (
+                        '1' if mobile_fallback_enabled else '0'
+                    ),
+                    'WAZO_DST_MOBILE_PHONE_NUMBER': 'ring',
+                    'WAZO_DST_LINE_CONTEXT': 'local',
                     'ConnectedLineName': '',
                     'ConnectedLineNum': '',
                     'Priority': '1',
@@ -218,29 +223,15 @@ class TestDialMobile(RealAsteriskIntegrationTest):
 
     def test_pstn_fallback_skipped_when_disabled(self):
         # Regression test: when the user has mobile_fallback_enabled=False,
-        # the PSTN fallback must NOT originate a PSTN call when the timer fires.
-        line_id = 424242
-        self.confd.set_users(
-            MockUser(
-                uuid=_TEST_USER_UUID,
-                line_ids=[line_id],
-                mobile='ring',
-                mobile_fallback_enabled=False,
-                tenant_uuid=_TEST_TENANT_UUID,
-            )
-        )
-        self.confd.set_lines(
-            MockLine(id=line_id, context='local', tenant_uuid=_TEST_TENANT_UUID)
-        )
-
+        # the PSTN fallback must NOT originate a PSTN call.
         chan = self._start_dial_mobile_dial()
         push_events = self.bus.accumulator(headers={'name': 'call_push_notification'})
         self._publish_pushmobile(chan, f'test-pstn-disabled-{uuid4()}', ring_time='20')
         self._wait_push_notification(push_events)
 
-        # PSTN timer fires at max(1.0, 0.05 * 20) = 1 s (integration-test
-        # override in conf.d/30-dial-mobile.yml). Wait beyond that and
-        # verify no PSTN channel was ever originated.
+        # An armed PSTN timer would fire at max(1.0, 0.05 * 20) = 1 s
+        # (integration-test override in conf.d/30-dial-mobile.yml). Wait
+        # beyond that and verify no PSTN channel was ever originated.
         time.sleep(3)
         assert (
             self._pstn_channels() == []
@@ -251,23 +242,14 @@ class TestDialMobile(RealAsteriskIntegrationTest):
     def test_caller_hangup_cancels_active_pstn_fallback(self):
         # Regression test: once the PSTN fallback has fired and a PSTN channel
         # is ringing, hanging up the caller must also hang up the PSTN channel.
-        line_id = 424242
-        self.confd.set_users(
-            MockUser(
-                uuid=_TEST_USER_UUID,
-                line_ids=[line_id],
-                mobile='ring',
-                mobile_fallback_enabled=True,
-                tenant_uuid=_TEST_TENANT_UUID,
-            )
-        )
-        self.confd.set_lines(
-            MockLine(id=line_id, context='local', tenant_uuid=_TEST_TENANT_UUID)
-        )
-
         chan = self._start_dial_mobile_dial()
         push_events = self.bus.accumulator(headers={'name': 'call_push_notification'})
-        self._publish_pushmobile(chan, f'test-pstn-hangup-{uuid4()}', ring_time='20')
+        self._publish_pushmobile(
+            chan,
+            f'test-pstn-hangup-{uuid4()}',
+            ring_time='20',
+            mobile_fallback_enabled=True,
+        )
         self._wait_push_notification(push_events)
 
         # PSTN timer fires at max(1.0, 0.05 * 20) = 1 s (integration-test
@@ -294,68 +276,17 @@ class TestDialMobile(RealAsteriskIntegrationTest):
             message='PSTN fallback channel was not hung up after caller hangup',
         )
 
-    def test_pstn_fallback_preserves_push_when_confd_unavailable(self):
-        line_id = 424242
-        self.confd.set_users(
-            MockUser(
-                uuid=_TEST_USER_UUID,
-                line_ids=[line_id],
-                mobile='ring',
-                mobile_fallback_enabled=True,
-                tenant_uuid=_TEST_TENANT_UUID,
-            )
-        )
-        self.confd.set_lines(
-            MockLine(id=line_id, context='local', tenant_uuid=_TEST_TENANT_UUID)
-        )
-
-        chan = self._start_dial_mobile_dial()
-        push_events = self.bus.accumulator(headers={'name': 'call_push_notification'})
-        cancel_events = self.bus.accumulator(
-            headers={'name': 'call_cancel_push_notification'}
-        )
-        self._publish_pushmobile(
-            chan, f'test-pstn-confd-down-{uuid4()}', ring_time='20'
-        )
-        self._wait_push_notification(push_events)
-
-        # PSTN timer fires at max(1.0, 0.05 * 20) = 1 s (integration-test
-        # override). Bring confd down before then and wait past the timer.
-        with self.confd_stopped():
-            time.sleep(3)
-            assert cancel_events.accumulate() == [], (
-                'cancel_push_notification was published despite confd being '
-                'unavailable; the push should remain active when the fallback '
-                'cannot dispatch a PSTN leg'
-            )
-            assert (
-                self._pstn_channels() == []
-            ), 'PSTN leg was originated despite confd being unavailable'
-
-        chan.hangup()
-
     def test_pstn_fallback_cancels_push_after_dispatch(self):
-        line_id = 424242
-        self.confd.set_users(
-            MockUser(
-                uuid=_TEST_USER_UUID,
-                line_ids=[line_id],
-                mobile='ring',
-                mobile_fallback_enabled=True,
-                tenant_uuid=_TEST_TENANT_UUID,
-            )
-        )
-        self.confd.set_lines(
-            MockLine(id=line_id, context='local', tenant_uuid=_TEST_TENANT_UUID)
-        )
-
         chan = self._start_dial_mobile_dial()
         push_events = self.bus.accumulator(headers={'name': 'call_push_notification'})
         cancel_events = self.bus.accumulator(
             headers={'name': 'call_cancel_push_notification'}
         )
         self._publish_pushmobile(
-            chan, f'test-pstn-cancels-push-{uuid4()}', ring_time='20'
+            chan,
+            f'test-pstn-cancels-push-{uuid4()}',
+            ring_time='20',
+            mobile_fallback_enabled=True,
         )
         self._wait_push_notification(push_events)
 
@@ -469,20 +400,6 @@ class TestDialMobile(RealAsteriskIntegrationTest):
         # Non-regression test: the push state used to be pruned at join
         # before being resolved. A non-mobile channel answering must publish
         # a cancel push at join time.
-        line_id = 424242
-        self.confd.set_users(
-            MockUser(
-                uuid=_TEST_USER_UUID,
-                line_ids=[line_id],
-                mobile='ring',
-                mobile_fallback_enabled=False,
-                tenant_uuid=_TEST_TENANT_UUID,
-            )
-        )
-        self.confd.set_lines(
-            MockLine(id=line_id, context='local', tenant_uuid=_TEST_TENANT_UUID)
-        )
-
         chan = self._start_dial_mobile_dial()
 
         # The future bridge uuid is only exposed in the dial_all_contacts debug log

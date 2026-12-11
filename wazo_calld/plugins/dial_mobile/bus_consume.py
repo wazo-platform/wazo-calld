@@ -50,6 +50,9 @@ class EventHandler:
             ring_timeout,
             event["Linkedid"],
             timestamp,
+            mobile_fallback_enabled=event['WAZO_DST_MOBILE_FALLBACK_ENABLED'] == '1',
+            mobile_phone_number=event['WAZO_DST_MOBILE_PHONE_NUMBER'],
+            line_context=event['WAZO_DST_LINE_CONTEXT'],
         )
 
     def _on_refresh_token_created(self, event):

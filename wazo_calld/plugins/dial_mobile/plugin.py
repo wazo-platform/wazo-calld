@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from wazo_amid_client import Client as AmidClient
 from wazo_auth_client import Client as AuthClient
-from wazo_confd_client import Client as ConfdClient
 from xivo.pubsub import CallbackCollector
 
 from wazo_calld.types import PluginDependencies
@@ -35,9 +34,6 @@ class Plugin:
         auth_client = AuthClient(**config['auth'])
         token_changed_subscribe(auth_client.set_token)
 
-        confd_client = ConfdClient(**config['confd'])
-        token_changed_subscribe(confd_client.set_token)
-
         pstn_fallback_config = config.get('dial_mobile', {}).get('pstn_fallback', {})
         notifier = Notifier(bus_publisher)
         service = DialMobileService(
@@ -45,7 +41,6 @@ class Plugin:
             notifier,
             amid_client,
             auth_client,
-            confd_client,
             pstn_fallback_min_timeout=pstn_fallback_config.get(
                 'min_timeout', DEFAULT_PSTN_FALLBACK_MIN_TIMEOUT
             ),
