@@ -350,16 +350,14 @@ class Channel:
         except ARINotFound:
             return False
 
-    """
-    In the case of the Asterisk's shared variable area, if the shared store isn't initiated then the ARI will return a 500 error
-    """
-
     def is_group_auto_recorded(self):
         try:
             return self.get_var('SHARED(WAZO_RECORD_GROUP_CALLEE)') == '1'
         except (ARINotFound, ARINotInStasis):
             return False
         except ARIServerError as e:
+            # SHARED() reads fail with a 500 "Unable to read provided function" when
+            # the channel has no shared variable store yet: treat it as unset.
             if e.original_message == 'Unable to read provided function':
                 return False
             raise
@@ -381,15 +379,21 @@ class Channel:
 
     def sip_call_id_unsafe(self):
         '''This method expects a SIP channel'''
-        # WAZO_SIP_CALL_ID is a copy of the immutable SIP Call-ID, set at
-        # channel creation; reading it from the snapshot avoids evaluating
-        # CHANNEL(pjsip,call-id) over HTTP. Without a snapshot it is not
-        # consulted at all: the live source of truth is the pjsip read.
-        if self._snapshot is not None:
+        # NOTE(clanglois): The channel snapshot protocol_id is the SIP Call-ID.
+        # CHANNEL(pjsip,call-id) is a costlier read path
+        # which is vulnerable to priority inversion in asterisk scheduling
+        # https://github.com/asterisk/asterisk/issues/2280
+        snapshot = self._snapshot
+        if snapshot is None:
             try:
-                return self.get_var('WAZO_SIP_CALL_ID')
+                snapshot = self._ari.channels.get(channelId=self.id).json
             except ARINotFound:
-                pass
+                return
+        protocol_id = snapshot.get('protocol_id')
+        if protocol_id:
+            return protocol_id
+
+        logger.debug('channel %s has no protocol_id yet, reading pjsip', self.id)
         try:
             return self.get_var('CHANNEL(pjsip,call-id)')
         except ARINotFound:

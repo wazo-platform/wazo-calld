@@ -118,6 +118,7 @@ class TestListCalls(_BaseTestCalls):
             ),
             MockChannel(
                 id=second_id,
+                protocol_id='a-sip-call-id',
                 caller_id_name='Denis',
                 caller_id_number='4185557777',
                 connected_line_name='Weber',
@@ -140,7 +141,6 @@ class TestListCalls(_BaseTestCalls):
                     'WAZO_USERUUID': 'user2-uuid',
                     'WAZO_CHANNEL_DIRECTION': 'from-wazo',
                     'CHANNEL(channeltype)': 'PJSIP',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'WAZO_LINE_ID': '1235',
                     'CHANNEL(linkedid)': 'first-conversation-id',
                 },
@@ -200,6 +200,7 @@ class TestListCalls(_BaseTestCalls):
         self.ari.set_channels(
             MockChannel(
                 id=first_id,
+                protocol_id='first-sip-call-id',
                 name='PJSIP/first-00000001',
                 caller_id_name='Weber',
                 caller_id_number='4185556666',
@@ -220,6 +221,7 @@ class TestListCalls(_BaseTestCalls):
             ),
             MockChannel(
                 id=second_id,
+                protocol_id='second-sip-call-id',
                 name='PJSIP/second-00000002',
                 caller_id_name='Denis',
                 caller_id_number='4185557777',
@@ -688,11 +690,13 @@ class TestUserListCalls(_BaseTestCalls):
         self.ari.set_channels(
             MockChannel(
                 id=my_call_id,
+                protocol_id='a-sip-call-id',
                 name='PJSIP/mine-00000001',
                 channelvars=_snapshot_channelvars(WAZO_USERUUID=user_uuid),
             ),
             MockChannel(
                 id=others_call_id,
+                protocol_id='a-sip-call-id',
                 name='PJSIP/other-00000002',
                 channelvars=_snapshot_channelvars(WAZO_USERUUID='user2-uuid'),
             ),
@@ -940,6 +944,7 @@ class TestGetCall(_BaseTestCalls):
         self.ari.set_channels(
             MockChannel(
                 id=first_id,
+                protocol_id='a-sip-call-id',
                 state='Up',
                 creation_time='first-time',
                 caller_id_name='Weber',
@@ -953,7 +958,6 @@ class TestGetCall(_BaseTestCalls):
                 first_id: {
                     'WAZO_USERUUID': 'user1-uuid',
                     'CHANNEL(channeltype)': 'PJSIP',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'CHANNEL(videonativeformat)': '(vp8|vp9)',
                     'WAZO_LINE_ID': str(SOME_LINE_ID),
                 },
@@ -1189,14 +1193,15 @@ class TestCreateCall(_BaseTestCalls):
             )
         )
         self.ari.set_originates(
-            MockChannel(id=my_new_call_id, connected_line_number='')
+            MockChannel(
+                id=my_new_call_id, protocol_id='a-sip-call-id', connected_line_number=''
+            )
         )
         self.amid.set_valid_exten('my-context', 'my-extension', priority)
         self._set_channel_variable(
             {
                 my_new_call_id: {
                     'CHANNEL(channeltype)': 'PJSIP',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'WAZO_LINE_ID': str(SOME_LINE_ID),
                 }
             }
@@ -1250,7 +1255,9 @@ class TestCreateCall(_BaseTestCalls):
             )
         )
         self.ari.set_originates(
-            MockChannel(id=my_new_call_id, connected_line_number='')
+            MockChannel(
+                id=my_new_call_id, protocol_id='a-sip-call-id', connected_line_number=''
+            )
         )
         self.ari.set_endpoints(MockEndpoint('pjsip', 'line-name', 'online'))
         self.amid.set_valid_exten('my-context', '123456', priority)
@@ -1258,7 +1265,6 @@ class TestCreateCall(_BaseTestCalls):
             {
                 my_new_call_id: {
                     'CHANNEL(channeltype)': 'PJSIP',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'WAZO_LINE_ID': str(SOME_LINE_ID),
                 }
             }
@@ -2140,7 +2146,6 @@ class TestCreateCall(_BaseTestCalls):
             {
                 my_new_call_id: {
                     'CHANNEL(channeltype)': 'PJSIP',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'WAZO_LINE_ID': str(SOME_LINE_ID),
                 }
             }
@@ -2192,7 +2197,6 @@ class TestCreateCall(_BaseTestCalls):
             {
                 my_new_call_id: {
                     'CHANNEL(channeltype)': 'PJSIP',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'WAZO_LINE_ID': str(SOME_LINE_ID),
                 }
             }
@@ -2241,7 +2245,6 @@ class TestCreateCall(_BaseTestCalls):
             {
                 my_new_call_id: {
                     'CHANNEL(channeltype)': 'test',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'WAZO_LINE_ID': str(SOME_LINE_ID),
                 }
             }

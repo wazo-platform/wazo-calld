@@ -45,6 +45,7 @@ class TestBusConsume(IntegrationTest):
                 id=call_id,
                 connected_line_number='',
                 channelvars={'CHANNEL(videonativeformat)': '(vp8)'},
+                protocol_id='a-sip-call-id',
             )
         )
         self.ari.set_channel_variable(
@@ -53,7 +54,6 @@ class TestBusConsume(IntegrationTest):
                     'WAZO_ENTRY_EXTEN': '*10',
                     'WAZO_TENANT_UUID': VALID_TENANT,
                     'CHANNEL(channeltype)': 'PJSIP',
-                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
                     'WAZO_CALL_DIRECTION': 'inbound',
                 },
             }
@@ -87,6 +87,37 @@ class TestBusConsume(IntegrationTest):
                             name='call_created',
                             tenant_uuid=VALID_TENANT,
                         ),
+                    )
+                ),
+            )
+
+        until.assert_(assert_function, tries=5)
+
+    def test_when_channel_created_without_protocol_id_then_sip_call_id_from_pjsip(
+        self,
+    ):
+        call_id = new_call_id()
+        self.ari.set_channels(MockChannel(id=call_id, protocol_id=''))
+        self.ari.set_channel_variable(
+            {
+                call_id: {
+                    'WAZO_TENANT_UUID': VALID_TENANT,
+                    'CHANNEL(channeltype)': 'PJSIP',
+                    'CHANNEL(pjsip,call-id)': 'a-sip-call-id',
+                },
+            }
+        )
+        events = self.bus.accumulator(headers={'name': 'call_created'})
+
+        self.bus.send_ami_newchannel_event(call_id)
+
+        def assert_function():
+            assert_that(
+                events.accumulate(),
+                has_item(
+                    has_entries(
+                        name='call_created',
+                        data=has_entries(call_id=call_id, sip_call_id='a-sip-call-id'),
                     )
                 ),
             )

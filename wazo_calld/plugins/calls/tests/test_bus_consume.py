@@ -44,6 +44,45 @@ class TestCallsBusEventHandler(TestCase):
         channel.json = {'name': name}
         return channel
 
+    def test_add_sip_call_id_sets_it_from_protocol_id(self):
+        event = {'Channel': 'PJSIP/abc-00000001', 'Uniqueid': 'chan-1'}
+        self.handler.ari.channels.get.return_value.json = {'protocol_id': 'the-call-id'}
+
+        self.handler._add_sip_call_id(event)
+
+        self.handler.ari.channels.getChannelVar.assert_not_called()
+        self.handler.ari.channels.setChannelVar.assert_called_once_with(
+            channelId='chan-1',
+            variable='WAZO_SIP_CALL_ID',
+            value='the-call-id',
+            bypassStasis=True,
+        )
+
+    def test_add_sip_call_id_when_protocol_id_is_empty_sets_it_from_pjsip(self):
+        event = {'Channel': 'PJSIP/abc-00000001', 'Uniqueid': 'chan-1'}
+        self.handler.ari.channels.get.return_value.json = {'protocol_id': ''}
+        self.handler.ari.channels.getChannelVar.return_value = {'value': 'the-call-id'}
+
+        self.handler._add_sip_call_id(event)
+
+        self.handler.ari.channels.getChannelVar.assert_called_once_with(
+            channelId='chan-1', variable='CHANNEL(pjsip,call-id)'
+        )
+        self.handler.ari.channels.setChannelVar.assert_called_once_with(
+            channelId='chan-1',
+            variable='WAZO_SIP_CALL_ID',
+            value='the-call-id',
+            bypassStasis=True,
+        )
+
+    def test_add_sip_call_id_ignores_non_pjsip_channels(self):
+        event = {'Channel': 'Local/s@wazo-record-00000001;1', 'Uniqueid': 'chan-1'}
+
+        self.handler._add_sip_call_id(event)
+
+        self.handler.ari.channels.get.assert_not_called()
+        self.handler.ari.channels.setChannelVar.assert_not_called()
+
     def test_relay_channel_entered_bridge_skips_local_channels(self):
         pjsip_channel = self._make_channel('chan-1', 'PJSIP/abc-00000001')
         local_channel = self._make_channel('chan-2', 'Local/s@wazo-record;1')
