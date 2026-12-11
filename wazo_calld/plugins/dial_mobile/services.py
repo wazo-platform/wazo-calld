@@ -783,9 +783,8 @@ class DialMobileService:
                     self._hangup_pstn_channel(channel_id)
                     self._pstn_fallbacks[call_id] = current.cancelled()
                 case PSTNFallbackTriggering() as current:
-                    # `_pstn_fallback` is in its (lock-free) Phase 2 —
-                    # channel checks. Marking the state
-                    # Cancelled tells the Phase 3 re-check to abort.
+                    # `_pstn_fallback` is in its (lock-free) Phase 2 — channel checks.
+                    # Marking the state Cancelled tells the Phase 3 re-check to abort.
                     logger.debug(
                         'cancelling PSTN fallback for call %s while in triggering state',
                         call_id,
