@@ -15,6 +15,7 @@ from xivo.status import Status
 
 from .exceptions import AsteriskARINotInitialized
 from .plugin_helpers.retry_thread import RetryThread
+from .single_flight import SingleFlight
 
 logger = logging.getLogger(__name__)
 
@@ -96,8 +97,10 @@ class CachingRepository:
 
     def __init__(self, repository):
         self._repository = repository
-        self._variable_cache = {}
+        self._variable_cache: dict[str, dict[str, dict]] = {}
         self._variable_cache_lock = threading.Lock()
+        self._flight: SingleFlight[tuple[str, str], dict] = SingleFlight()
+        self._hung_up: dict[str, float] = {}
         self._last_cache_cleanup = time.time()
 
     def getChannelVar(self, channelId, variable, no_cache=False):
@@ -122,14 +125,12 @@ class CachingRepository:
         if self._last_cache_cleanup > threshold:
             return
 
-        to_remove = set()
-        for call_id in self._variable_cache.keys():
-            if float(call_id) < threshold:
-                to_remove.add(call_id)
-
-        logger.debug('Removing %s calls from the cache', len(to_remove))
-        for call_id in to_remove:
-            self._remove_cached_channel(call_id)
+        with self._variable_cache_lock:
+            to_remove = [c for c in self._variable_cache if float(c) < threshold]
+            logger.debug('Removing %s calls from the cache', len(to_remove))
+            for call_id in to_remove:
+                del self._variable_cache[call_id]
+            self._hung_up = {c: t for c, t in self._hung_up.items() if t >= threshold}
 
         self._last_cache_cleanup = now
 
@@ -137,6 +138,7 @@ class CachingRepository:
         logger.debug('removing channel %s variable cache', channel_id)
         with self._variable_cache_lock:
             self._variable_cache.pop(channel_id, None)
+            self._hung_up.setdefault(channel_id, time.time())
 
     def _get_or_fetch_cached_variable(self, fn, channel_id, variable):
         value = self._get_cached_variable(channel_id, variable)
@@ -144,24 +146,19 @@ class CachingRepository:
             logger.debug('channel variable cache hit on %s %s', channel_id, variable)
             return value
 
-        with self._variable_cache_lock:
-            value = self._get_cached_variable(channel_id, variable)
-            if value is not None:
-                logger.debug(
-                    'channel variable cache hit on %s %s', channel_id, variable
-                )
-                return value
+        return self._flight(
+            (channel_id, variable), lambda: self._fetch(fn, channel_id, variable)
+        )
+
+    def _fetch(self, fn, channel_id, variable):
+        value = self._get_cached_variable(channel_id, variable)
+        if value is None:
             logger.debug('channel variable cache miss on %s %s', channel_id, variable)
-            self._fetch_and_cache_variable_locked(fn, channel_id, variable)
-
-            return self._get_cached_variable(channel_id, variable)
-
-    def _fetch_and_cache_variable_locked(self, fn, channel_id, variable):
-        value = fn(channelId=channel_id, variable=variable)
-        if channel_id not in self._variable_cache:
-            self._variable_cache[channel_id] = {variable: value}
-        else:
-            self._variable_cache[channel_id][variable] = value
+            value = fn(channelId=channel_id, variable=variable)
+            with self._variable_cache_lock:
+                if channel_id not in self._hung_up:
+                    self._variable_cache.setdefault(channel_id, {})[variable] = value
+        return value
 
     def _get_cached_variable(self, channel_id, variable):
         channel_cache = self._variable_cache.get(channel_id) or {}

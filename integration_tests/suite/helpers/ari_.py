@@ -74,6 +74,12 @@ class ARIClient:
         response = requests.post(url, json=body)
         response.raise_for_status()
 
+    def set_channel_variable_delays(self, delays):
+        url = self.url('_set_response')
+        body = {'response': 'channel_variable_delays', 'content': delays}
+        response = requests.post(url, json=body)
+        response.raise_for_status()
+
     def set_global_variables(self, variables):
         url = self.url('_set_response')
         body = {'response': 'global_variables', 'content': variables}
