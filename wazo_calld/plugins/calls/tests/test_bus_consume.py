@@ -5,13 +5,13 @@ import threading
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from hamcrest import assert_that, calling, has_properties, not_, raises
+from hamcrest import assert_that, calling, equal_to, has_properties, not_, raises
 
 from wazo_calld.plugin_helpers import recording
 from wazo_calld.plugin_helpers.exceptions import WazoAmidError
 
 from ..bus_consume import CallsBusEventHandler
-from ..exceptions import NoSuchCall
+from ..exceptions import CallEventWithoutTenant, NoSuchCall
 
 
 class TestCallsBusEventHandler(TestCase):
@@ -138,6 +138,53 @@ class TestCallsBusEventHandler(TestCase):
             self.handler.ari, pjsip_channel
         )
         self.handler.notifier.call_updated.assert_called_once()
+
+    def _given_bridge_with_participants(self, *channels):
+        bridge = Mock()
+        bridge.json = {'channels': [channel.id for channel in channels]}
+        self.handler.ari.bridges.get.return_value = bridge
+        channels_by_id = {channel.id: channel for channel in channels}
+        self.handler.ari.channels.get.side_effect = lambda channelId: channels_by_id[
+            channelId
+        ]
+        self.services.conversation_direction_from_channels.return_value = 'internal'
+        self.services.make_call_from_channel.side_effect = lambda ari, channel: Mock(
+            id_=channel.id, direction='internal'
+        )
+        self.handler.notifier.call_updated.side_effect = [
+            CallEventWithoutTenant('call_updated', call_id='chan-1'),
+            None,
+        ]
+
+    def test_relay_channel_entered_bridge_continues_after_notifier_error(self):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        event = {
+            'Uniqueid': 'chan-2',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+        self.handler._relay_channel_entered_bridge(event)
+
+        assert_that(self.handler.notifier.call_updated.call_count, equal_to(2))
+
+    def test_relay_channel_left_bridge_continues_after_notifier_error(self):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        event = {
+            'Uniqueid': 'chan-3',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+        self.handler._relay_channel_left_bridge(event)
+
+        assert_that(self.handler.notifier.call_updated.call_count, equal_to(2))
 
     def _given_channel_variables(self, tenant_uuid='tenant-uuid'):
         self.handler.ari.channels.getChannelVar.return_value = {'value': tenant_uuid}

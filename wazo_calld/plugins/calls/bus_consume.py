@@ -287,7 +287,16 @@ class CallsBusEventHandler:
             if call.direction != call_direction:
                 self._set_conversation_direction_cache(channel.id, call_direction)
                 call.direction = call_direction
-            self.notifier.call_updated(call)
+            try:
+                self.notifier.call_updated(call)
+            except Exception:
+                # notifier failure is considered non-fatal, i.e. relay is best-effort
+                logger.exception(
+                    "Error trying to relay call_updated (id=%s, name=%s, conversation_id=%s)",
+                    call.id_,
+                    call.channel_name,
+                    call.conversation_id,
+                )
 
     def _relay_channel_left_bridge(self, event):
         channel_id = event['Uniqueid']
@@ -339,7 +348,16 @@ class CallsBusEventHandler:
             if call.direction != call_direction:
                 self._set_conversation_direction_cache(channel.id, call_direction)
                 call.direction = call_direction
-            self.notifier.call_updated(call)
+            try:
+                self.notifier.call_updated(call)
+            except Exception:
+                # notifier failure is considered non-fatal, i.e. relay is best-effort
+                logger.exception(
+                    "Error trying to relay call_updated (id=%s, name=%s, conversation_id=%s)",
+                    call.id_,
+                    call.channel_name,
+                    call.conversation_id,
+                )
 
     def _mix_monitor_start(self, event):
         channel_id = event['Uniqueid']
