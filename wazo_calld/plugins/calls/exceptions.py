@@ -1,4 +1,4 @@
-# Copyright 2015-2025 The Wazo Authors  (see the AUTHORS file)
+# Copyright 2015-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from wazo_calld.exceptions import APIException
@@ -85,3 +85,10 @@ class InvalidStartCallEvent(InvalidCallEvent):
 
 class InvalidConnectCallEvent(InvalidStartCallEvent):
     pass
+
+
+class CallEventWithoutTenant(ValueError):
+    def __init__(self, event_name: str, **details: str | None) -> None:
+        self.event_name = event_name
+        self.details = details
+        super().__init__(f'{event_name} event has no tenant_uuid: {details}')

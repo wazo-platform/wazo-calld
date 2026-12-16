@@ -4,9 +4,10 @@
 from unittest import TestCase
 from unittest.mock import Mock
 
-from hamcrest import assert_that, has_key, has_properties, is_not
+from hamcrest import assert_that, calling, has_key, has_properties, is_not, raises
 
 from ..call import Call
+from ..exceptions import CallEventWithoutTenant
 from ..notifier import CallNotifier
 
 
@@ -34,18 +35,39 @@ class TestCallNotifier(TestCase):
         )
 
     def test_call_updated_without_tenant_uuid(self):
-        self.notifier.call_updated(self._new_call(tenant_uuid=None))
+        call = self._new_call(tenant_uuid=None)
 
+        assert_that(
+            calling(self.notifier.call_updated).with_args(call),
+            raises(CallEventWithoutTenant, pattern='call_updated'),
+        )
+        self.bus.publish.assert_not_called()
+
+    def test_call_updated_with_empty_tenant_uuid(self):
+        call = self._new_call(tenant_uuid='')
+
+        assert_that(
+            calling(self.notifier.call_updated).with_args(call),
+            raises(CallEventWithoutTenant),
+        )
         self.bus.publish.assert_not_called()
 
     def test_call_dtmf_without_tenant_uuid(self):
-        self.notifier.call_dtmf(self._new_call(tenant_uuid=None), '1')
+        call = self._new_call(tenant_uuid=None)
 
+        assert_that(
+            calling(self.notifier.call_dtmf).with_args(call, '1'),
+            raises(CallEventWithoutTenant, pattern='PJSIP/abcdef-00000001'),
+        )
         self.bus.publish.assert_not_called()
 
     def test_call_ended_without_tenant_uuid(self):
-        self.notifier.call_ended(self._new_call(tenant_uuid=None), 16)
+        call = self._new_call(tenant_uuid=None)
 
+        assert_that(
+            calling(self.notifier.call_ended).with_args(call, 16),
+            raises(CallEventWithoutTenant),
+        )
         self.bus.publish.assert_not_called()
 
     def test_user_missed_call(self):
@@ -60,6 +82,19 @@ class TestCallNotifier(TestCase):
     def test_user_missed_call_without_tenant_uuid(self):
         payload = {'user_uuid': 'user-uuid', 'reason': 'declined'}
 
-        self.notifier.user_missed_call(payload, None, 'user-uuid')
+        assert_that(
+            calling(self.notifier.user_missed_call).with_args(
+                payload, None, 'user-uuid'
+            ),
+            raises(CallEventWithoutTenant, pattern='user-uuid'),
+        )
+        self.bus.publish.assert_not_called()
 
+    def test_user_missed_call_with_empty_tenant_uuid(self):
+        payload = {'user_uuid': 'user-uuid', 'reason': 'declined'}
+
+        assert_that(
+            calling(self.notifier.user_missed_call).with_args(payload, '', 'user-uuid'),
+            raises(CallEventWithoutTenant),
+        )
         self.bus.publish.assert_not_called()

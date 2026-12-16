@@ -21,6 +21,7 @@ from wazo_bus.resources.calls.event import (
 from wazo_bus.resources.common.event import UserEvent
 
 from .call import Call
+from .exceptions import CallEventWithoutTenant
 from .schemas import call_schema
 
 logger = logging.getLogger(__name__)
@@ -31,14 +32,10 @@ class CallNotifier:
         self._bus = bus
 
     def _publish(self, event_class: type[UserEvent], call: Call, *content: Any) -> None:
-        if call.tenant_uuid is None:
-            logger.warning(
-                '%s event has no tenant_uuid: %s (%s)',
-                event_class.name,
-                call.id_,
-                call.channel_name,
+        if not call.tenant_uuid:
+            raise CallEventWithoutTenant(
+                event_class.name, call_id=call.id_, channel_name=call.channel_name
             )
-            return
         self._bus.publish(event_class(*content, call.tenant_uuid, call.user_uuid))
 
     def call_created(self, call: Call) -> None:
@@ -67,11 +64,8 @@ class CallNotifier:
     def user_missed_call(
         self, payload: dict, tenant_uuid: str | None, user_uuid: str
     ) -> None:
-        if tenant_uuid is None:
-            logger.warning(
-                'user_missed_call event has no tenant_uuid: user `%s`', user_uuid
-            )
-            return
+        if not tenant_uuid:
+            raise CallEventWithoutTenant(MissedCallEvent.name, user_uuid=user_uuid)
         event = MissedCallEvent(payload, tenant_uuid, user_uuid)
         self._bus.publish(event)
 
