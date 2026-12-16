@@ -54,6 +54,7 @@ class BusClient(bus_helper.BusClient):
                 'data': {
                     'Event': 'Hold',
                     'Uniqueid': channel_id,
+                    'Channel': 'PJSIP/abcdef-00000001',
                 }
             },
             headers={
@@ -67,6 +68,7 @@ class BusClient(bus_helper.BusClient):
                 'data': {
                     'Event': 'Unhold',
                     'Uniqueid': channel_id,
+                    'Channel': 'PJSIP/abcdef-00000001',
                 }
             },
             headers={
@@ -181,6 +183,7 @@ class BusClient(bus_helper.BusClient):
                 'data': {
                     'Event': 'DTMFEnd',
                     'Uniqueid': channel_id,
+                    'Channel': 'PJSIP/abcdef-00000001',
                     'Digit': digit,
                 },
             },
