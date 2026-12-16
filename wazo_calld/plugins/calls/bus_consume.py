@@ -15,7 +15,7 @@ from wazo_calld.plugin_helpers import ami, recording
 from wazo_calld.plugin_helpers.ari_ import Channel, set_channel_id_var_sync
 from wazo_calld.plugin_helpers.exceptions import WazoAmidError
 
-from .call import Call
+from .call import NON_CALL_CHANNEL_PREFIXES, Call
 from .dnd_synchronizer import NOT_A_GROUP_MEMBER, group_member_interface
 from .exceptions import NoSuchCall
 
@@ -94,8 +94,8 @@ class CallsBusEventHandler:
 
     def _get_call_from_event(self, event, action):
         channel_id = event['Uniqueid']
-        if event['Channel'].startswith('Local/'):
-            logger.debug('Ignoring local channel %s: %s', action, channel_id)
+        if event['Channel'].startswith(NON_CALL_CHANNEL_PREFIXES):
+            logger.debug('Ignoring non-call channel %s: %s', action, channel_id)
             return None
         logger.debug('Relaying to bus: channel %s %s', channel_id, action)
         try:
@@ -141,7 +141,7 @@ class CallsBusEventHandler:
     def _relay_channel_answered(self, event):
         if event['ChannelStateDesc'] != 'Up':
             return
-        if event['Channel'].startswith('Local/'):
+        if event['Channel'].startswith(NON_CALL_CHANNEL_PREFIXES):
             return
         channel_id = event['Uniqueid']
         try:
@@ -274,7 +274,7 @@ class CallsBusEventHandler:
         participant_channels = [
             ch
             for ch in participant_channels
-            if not ch.json['name'].startswith('Local/')
+            if not ch.json['name'].startswith(NON_CALL_CHANNEL_PREFIXES)
         ]
         if not participant_channels:
             return
@@ -335,7 +335,7 @@ class CallsBusEventHandler:
         participant_channels = [
             ch
             for ch in participant_channels
-            if not ch.json['name'].startswith('Local/')
+            if not ch.json['name'].startswith(NON_CALL_CHANNEL_PREFIXES)
         ]
         if not participant_channels:
             return

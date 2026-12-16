@@ -26,3 +26,11 @@ class TestCallsStasis(TestCase):
         self.stasis.relay_channel_hung_up(*self._channel_destroyed('PJSIP/abc-0001'))
 
         self.notifier.call_ended.assert_called_once()
+
+    def test_relay_channel_hung_up_skips_snoop_channels(self):
+        self.stasis.relay_channel_hung_up(
+            *self._channel_destroyed('Snoop/chan-1-00000001')
+        )
+
+        self.services.channel_destroyed_event.assert_not_called()
+        self.notifier.call_ended.assert_not_called()

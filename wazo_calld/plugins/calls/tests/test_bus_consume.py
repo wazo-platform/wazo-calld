@@ -139,6 +139,71 @@ class TestCallsBusEventHandler(TestCase):
         )
         self.handler.notifier.call_updated.assert_called_once()
 
+    def _given_bridge(self, *channels):
+        bridge = Mock()
+        bridge.json = {'channels': [channel.id for channel in channels]}
+        self.handler.ari.bridges.get.return_value = bridge
+        channels_by_id = {channel.id: channel for channel in channels}
+        self.handler.ari.channels.get.side_effect = lambda channelId: channels_by_id[
+            channelId
+        ]
+        self.services.conversation_direction_from_channels.return_value = 'internal'
+        self.handler.ari.channels.getChannelVar.return_value = {'value': 'internal'}
+
+    def test_relay_channel_created_skips_snoop_channels(self):
+        event = {'Channel': 'Snoop/chan-1-00000001', 'Uniqueid': 'chan-2'}
+
+        self.handler._relay_channel_created(event)
+
+        self.handler.ari.channels.get.assert_not_called()
+        self.handler.notifier.call_created.assert_not_called()
+
+    def test_relay_channel_answered_skips_snoop_channels(self):
+        event = {
+            'ChannelStateDesc': 'Up',
+            'Channel': 'Snoop/chan-1-00000001',
+            'Uniqueid': 'chan-2',
+        }
+
+        self.handler._relay_channel_answered(event)
+
+        self.services.set_answered_time.assert_not_called()
+        self.handler.notifier.call_answered.assert_not_called()
+
+    def test_relay_channel_entered_bridge_skips_snoop_channels(self):
+        pjsip_channel = self._make_channel('chan-1', 'PJSIP/abc-00000001')
+        self._given_bridge(
+            pjsip_channel, self._make_channel('chan-2', 'Snoop/chan-1-00000001')
+        )
+        event = {
+            'Uniqueid': 'chan-2',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+        self.handler._relay_channel_entered_bridge(event)
+
+        self.services.make_call_from_channel.assert_called_once_with(
+            self.handler.ari, pjsip_channel
+        )
+
+    def test_relay_channel_left_bridge_skips_snoop_channels(self):
+        pjsip_channel = self._make_channel('chan-1', 'PJSIP/abc-00000001')
+        self._given_bridge(
+            pjsip_channel, self._make_channel('chan-2', 'Snoop/chan-1-00000001')
+        )
+        event = {
+            'Uniqueid': 'chan-3',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+        self.handler._relay_channel_left_bridge(event)
+
+        self.services.make_call_from_channel.assert_called_once_with(
+            self.handler.ari, pjsip_channel
+        )
+
     def _given_bridge_with_participants(self, *channels):
         bridge = Mock()
         bridge.json = {'channels': [channel.id for channel in channels]}
