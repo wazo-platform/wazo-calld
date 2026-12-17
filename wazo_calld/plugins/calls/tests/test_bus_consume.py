@@ -279,6 +279,27 @@ class TestCallsBusEventHandler(TestCase):
         call = self.handler.notifier.call_updated.call_args.args[0]
         assert_that(call, has_properties(id_='chan-2'))
 
+    def test_relay_bridge_participants_skips_a_participant_already_gone(self):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        self.handler.notifier.call_updated.side_effect = None
+        channels_get = self.handler.ari.channels.get.side_effect
+
+        def get(channelId):
+            if channelId == 'chan-1':
+                raise ARINotFound(Mock(), Mock())
+            return channels_get(channelId)
+
+        self.handler.ari.channels.get.side_effect = get
+
+        self.handler._relay_channel_entered_bridge(self._bridge_entered_event())
+
+        self.handler.notifier.call_updated.assert_called_once()
+        call = self.handler.notifier.call_updated.call_args.args[0]
+        assert_that(call, has_properties(id_='chan-2'))
+
     @patch('wazo_calld.plugins.calls.bus_consume.set_channel_id_var_sync')
     def test_relay_bridge_participants_continues_after_direction_cache_error(
         self, set_var

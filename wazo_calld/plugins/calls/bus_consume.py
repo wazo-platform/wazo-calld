@@ -288,8 +288,12 @@ class CallsBusEventHandler:
             try:
                 channel = self.ari.channels.get(channelId=participant_channel_id)
             except ARINotFound:
-                logger.debug('channel %s not found', participant_channel_id)
-                return
+                logger.debug(
+                    '(bridge %s) channel %s not found',
+                    bridge_id,
+                    participant_channel_id,
+                )
+                continue
             participant_channels.append(channel)
 
         participant_channels = [
