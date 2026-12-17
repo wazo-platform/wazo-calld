@@ -253,50 +253,7 @@ class CallsBusEventHandler:
             )
             return
 
-        try:
-            participant_channel_ids = self.ari.bridges.get(bridgeId=bridge_id).json[
-                'channels'
-            ]
-        except ARINotFound:
-            logger.debug('bridge %s not found', bridge_id)
-            return
-
-        participant_channels = []
-
-        for participant_channel_id in participant_channel_ids:
-            try:
-                channel = self.ari.channels.get(channelId=participant_channel_id)
-            except ARINotFound:
-                logger.debug('channel %s not found', participant_channel_id)
-                return
-            participant_channels.append(channel)
-
-        participant_channels = [
-            ch
-            for ch in participant_channels
-            if not ch.json['name'].startswith(NON_CALL_CHANNEL_PREFIXES)
-        ]
-        if not participant_channels:
-            return
-
-        call_direction = self.services.conversation_direction_from_channels(
-            self.ari, [channel.id for channel in participant_channels]
-        )
-        for channel in participant_channels:
-            call = self.services.make_call_from_channel(self.ari, channel)
-            if call.direction != call_direction:
-                self._set_conversation_direction_cache(channel.id, call_direction)
-                call.direction = call_direction
-            try:
-                self.notifier.call_updated(call)
-            except Exception:
-                # notifier failure is considered non-fatal, i.e. relay is best-effort
-                logger.exception(
-                    "Error trying to relay call_updated (id=%s, name=%s, conversation_id=%s)",
-                    call.id_,
-                    call.channel_name,
-                    call.conversation_id,
-                )
+        self._relay_bridge_participants_updated(bridge_id)
 
     def _relay_channel_left_bridge(self, event):
         channel_id = event['Uniqueid']
@@ -314,6 +271,9 @@ class CallsBusEventHandler:
             'Relaying to bus: channel %s left bridge %s', channel_id, bridge_id
         )
 
+        self._relay_bridge_participants_updated(bridge_id)
+
+    def _relay_bridge_participants_updated(self, bridge_id):
         try:
             participant_channel_ids = self.ari.bridges.get(bridgeId=bridge_id).json[
                 'channels'
@@ -323,13 +283,13 @@ class CallsBusEventHandler:
             return
 
         participant_channels = []
+
         for participant_channel_id in participant_channel_ids:
             try:
                 channel = self.ari.channels.get(channelId=participant_channel_id)
             except ARINotFound:
                 logger.debug('channel %s not found', participant_channel_id)
                 return
-
             participant_channels.append(channel)
 
         participant_channels = [
