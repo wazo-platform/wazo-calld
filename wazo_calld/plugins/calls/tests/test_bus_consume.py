@@ -5,6 +5,7 @@ import threading
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from ari.exceptions import ARINotFound
 from hamcrest import assert_that, calling, equal_to, has_properties, not_, raises
 
 from wazo_calld.plugin_helpers import recording
@@ -250,6 +251,53 @@ class TestCallsBusEventHandler(TestCase):
         self.handler._relay_channel_left_bridge(event)
 
         assert_that(self.handler.notifier.call_updated.call_count, equal_to(2))
+
+    def _bridge_entered_event(self):
+        return {
+            'Uniqueid': 'chan-2',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+    def test_relay_bridge_participants_continues_after_a_participant_hung_up(self):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        self.handler.notifier.call_updated.side_effect = None
+
+        def make_call(ari, channel):
+            if channel.id == 'chan-1':
+                raise ARINotFound(Mock(), Mock())
+            return Mock(id_=channel.id, direction='internal')
+
+        self.services.make_call_from_channel.side_effect = make_call
+
+        self.handler._relay_channel_entered_bridge(self._bridge_entered_event())
+
+        self.handler.notifier.call_updated.assert_called_once()
+        call = self.handler.notifier.call_updated.call_args.args[0]
+        assert_that(call, has_properties(id_='chan-2'))
+
+    @patch('wazo_calld.plugins.calls.bus_consume.set_channel_id_var_sync')
+    def test_relay_bridge_participants_continues_after_direction_cache_error(
+        self, set_var
+    ):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        self.handler.notifier.call_updated.side_effect = None
+        self.services.make_call_from_channel.side_effect = lambda ari, channel: Mock(
+            id_=channel.id, direction='outbound'
+        )
+        set_var.side_effect = [ARINotFound(Mock(), Mock()), None]
+
+        self.handler._relay_channel_entered_bridge(self._bridge_entered_event())
+
+        self.handler.notifier.call_updated.assert_called_once()
+        call = self.handler.notifier.call_updated.call_args.args[0]
+        assert_that(call, has_properties(id_='chan-2', direction='internal'))
 
     def _given_channel_variables(self, tenant_uuid='tenant-uuid'):
         self.handler.ari.channels.getChannelVar.return_value = {'value': tenant_uuid}

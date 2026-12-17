@@ -304,19 +304,20 @@ class CallsBusEventHandler:
             self.ari, [channel.id for channel in participant_channels]
         )
         for channel in participant_channels:
-            call = self.services.make_call_from_channel(self.ari, channel)
-            if call.direction != call_direction:
-                self._set_conversation_direction_cache(channel.id, call_direction)
-                call.direction = call_direction
             try:
+                call = self.services.make_call_from_channel(self.ari, channel)
+                if call.direction != call_direction:
+                    self._set_conversation_direction_cache(channel.id, call_direction)
+                    call.direction = call_direction
                 self.notifier.call_updated(call)
+            except ARINotFound:
+                logger.debug('channel %s hung up during the bridge relay', channel.id)
             except Exception:
-                # notifier failure is considered non-fatal, i.e. relay is best-effort
+                # relay is best-effort: one participant must not block the others
                 logger.exception(
-                    "Error trying to relay call_updated (id=%s, name=%s, conversation_id=%s)",
-                    call.id_,
-                    call.channel_name,
-                    call.conversation_id,
+                    'Error trying to relay call_updated (id=%s, name=%s)',
+                    channel.id,
+                    channel.json['name'],
                 )
 
     def _mix_monitor_start(self, event):
