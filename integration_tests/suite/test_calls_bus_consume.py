@@ -261,6 +261,63 @@ class TestBusConsume(IntegrationTest):
 
         until.assert_(assert_function, tries=5)
 
+    def _assert_call_updated_relayed(self, events, call_id):
+        def assert_function():
+            assert_that(
+                events.accumulate(with_headers=True),
+                has_item(
+                    has_entries(
+                        message=has_entries(
+                            name='call_updated',
+                            data=has_entries(call_id=call_id),
+                        ),
+                        headers=has_entries(
+                            name='call_updated',
+                            tenant_uuid=VALID_TENANT,
+                        ),
+                    )
+                ),
+            )
+
+        until.assert_(assert_function, tries=5)
+
+    def test_when_channel_joins_bridge_then_participant_without_tenant_is_skipped(
+        self,
+    ):
+        no_tenant_channel_id = new_call_id()
+        channel_id = new_call_id()
+        bridge_id = new_call_id()
+        self.ari.set_channels(
+            MockChannel(id=no_tenant_channel_id, state='Up', name='PJSIP/abc-1'),
+            MockChannel(id=channel_id, state='Up', name='PJSIP/def-2'),
+        )
+        self.ari.set_channel_variable({channel_id: {'WAZO_TENANT_UUID': VALID_TENANT}})
+        self.ari.set_bridges(
+            MockBridge(bridge_id, channels=[no_tenant_channel_id, channel_id])
+        )
+        events = self.bus.accumulator(headers={'name': 'call_updated'})
+
+        self.bus.send_ami_bridge_enter_event(channel_id, bridge_id, 2)
+
+        self._assert_call_updated_relayed(events, channel_id)
+
+    def test_when_channel_joins_bridge_then_participant_already_gone_is_skipped(self):
+        gone_channel_id = new_call_id()
+        channel_id = new_call_id()
+        bridge_id = new_call_id()
+        self.ari.set_channels(
+            MockChannel(id=channel_id, state='Up', name='PJSIP/def-2')
+        )
+        self.ari.set_channel_variable({channel_id: {'WAZO_TENANT_UUID': VALID_TENANT}})
+        self.ari.set_bridges(
+            MockBridge(bridge_id, channels=[gone_channel_id, channel_id])
+        )
+        events = self.bus.accumulator(headers={'name': 'call_updated'})
+
+        self.bus.send_ami_bridge_enter_event(channel_id, bridge_id, 2)
+
+        self._assert_call_updated_relayed(events, channel_id)
+
     def test_when_channel_leaves_bridge_call_direction_updated(self):
         first_channel_id = new_call_id()
         second_channel_id = new_call_id()

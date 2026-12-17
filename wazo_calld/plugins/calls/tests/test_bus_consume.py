@@ -5,13 +5,14 @@ import threading
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from hamcrest import assert_that, calling, not_, raises
+from ari.exceptions import ARINotFound
+from hamcrest import assert_that, calling, equal_to, has_properties, not_, raises
 
 from wazo_calld.plugin_helpers import recording
 from wazo_calld.plugin_helpers.exceptions import WazoAmidError
 
 from ..bus_consume import CallsBusEventHandler
-from ..exceptions import NoSuchCall
+from ..exceptions import CallEventWithoutTenant, NoSuchCall
 
 
 class TestCallsBusEventHandler(TestCase):
@@ -138,6 +139,226 @@ class TestCallsBusEventHandler(TestCase):
             self.handler.ari, pjsip_channel
         )
         self.handler.notifier.call_updated.assert_called_once()
+
+    def _given_bridge(self, *channels):
+        bridge = Mock()
+        bridge.json = {'channels': [channel.id for channel in channels]}
+        self.handler.ari.bridges.get.return_value = bridge
+        channels_by_id = {channel.id: channel for channel in channels}
+        self.handler.ari.channels.get.side_effect = lambda channelId: channels_by_id[
+            channelId
+        ]
+        self.services.conversation_direction_from_channels.return_value = 'internal'
+        self.handler.ari.channels.getChannelVar.return_value = {'value': 'internal'}
+
+    def test_relay_channel_created_skips_snoop_channels(self):
+        event = {'Channel': 'Snoop/chan-1-00000001', 'Uniqueid': 'chan-2'}
+
+        self.handler._relay_channel_created(event)
+
+        self.handler.ari.channels.get.assert_not_called()
+        self.handler.notifier.call_created.assert_not_called()
+
+    def test_relay_channel_answered_skips_snoop_channels(self):
+        event = {
+            'ChannelStateDesc': 'Up',
+            'Channel': 'Snoop/chan-1-00000001',
+            'Uniqueid': 'chan-2',
+        }
+
+        self.handler._relay_channel_answered(event)
+
+        self.services.set_answered_time.assert_not_called()
+        self.handler.notifier.call_answered.assert_not_called()
+
+    def test_relay_channel_entered_bridge_skips_snoop_channels(self):
+        pjsip_channel = self._make_channel('chan-1', 'PJSIP/abc-00000001')
+        self._given_bridge(
+            pjsip_channel, self._make_channel('chan-2', 'Snoop/chan-1-00000001')
+        )
+        event = {
+            'Uniqueid': 'chan-2',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+        self.handler._relay_channel_entered_bridge(event)
+
+        self.services.make_call_from_channel.assert_called_once_with(
+            self.handler.ari, pjsip_channel
+        )
+
+    def test_relay_channel_left_bridge_skips_snoop_channels(self):
+        pjsip_channel = self._make_channel('chan-1', 'PJSIP/abc-00000001')
+        self._given_bridge(
+            pjsip_channel, self._make_channel('chan-2', 'Snoop/chan-1-00000001')
+        )
+        event = {
+            'Uniqueid': 'chan-3',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+        self.handler._relay_channel_left_bridge(event)
+
+        self.services.make_call_from_channel.assert_called_once_with(
+            self.handler.ari, pjsip_channel
+        )
+
+    def _given_bridge_with_participants(self, *channels):
+        bridge = Mock()
+        bridge.json = {'channels': [channel.id for channel in channels]}
+        self.handler.ari.bridges.get.return_value = bridge
+        channels_by_id = {channel.id: channel for channel in channels}
+        self.handler.ari.channels.get.side_effect = lambda channelId: channels_by_id[
+            channelId
+        ]
+        self.services.conversation_direction_from_channels.return_value = 'internal'
+        self.services.make_call_from_channel.side_effect = lambda ari, channel: Mock(
+            id_=channel.id, direction='internal'
+        )
+        self.handler.notifier.call_updated.side_effect = [
+            CallEventWithoutTenant('call_updated', call_id='chan-1'),
+            None,
+        ]
+
+    def test_relay_channel_entered_bridge_continues_after_notifier_error(self):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        event = {
+            'Uniqueid': 'chan-2',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+        self.handler._relay_channel_entered_bridge(event)
+
+        assert_that(self.handler.notifier.call_updated.call_count, equal_to(2))
+
+    def test_relay_channel_left_bridge_continues_after_notifier_error(self):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        event = {
+            'Uniqueid': 'chan-3',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+        self.handler._relay_channel_left_bridge(event)
+
+        assert_that(self.handler.notifier.call_updated.call_count, equal_to(2))
+
+    def _bridge_entered_event(self):
+        return {
+            'Uniqueid': 'chan-2',
+            'BridgeUniqueid': 'bridge-1',
+            'BridgeNumChannels': '2',
+        }
+
+    def test_relay_bridge_participants_continues_after_a_participant_hung_up(self):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        self.handler.notifier.call_updated.side_effect = None
+
+        def make_call(ari, channel):
+            if channel.id == 'chan-1':
+                raise ARINotFound(Mock(), Mock())
+            return Mock(id_=channel.id, direction='internal')
+
+        self.services.make_call_from_channel.side_effect = make_call
+
+        self.handler._relay_channel_entered_bridge(self._bridge_entered_event())
+
+        self.handler.notifier.call_updated.assert_called_once()
+        call = self.handler.notifier.call_updated.call_args.args[0]
+        assert_that(call, has_properties(id_='chan-2'))
+
+    def test_relay_bridge_participants_skips_a_participant_already_gone(self):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        self.handler.notifier.call_updated.side_effect = None
+        channels_get = self.handler.ari.channels.get.side_effect
+
+        def get(channelId):
+            if channelId == 'chan-1':
+                raise ARINotFound(Mock(), Mock())
+            return channels_get(channelId)
+
+        self.handler.ari.channels.get.side_effect = get
+
+        self.handler._relay_channel_entered_bridge(self._bridge_entered_event())
+
+        self.handler.notifier.call_updated.assert_called_once()
+        call = self.handler.notifier.call_updated.call_args.args[0]
+        assert_that(call, has_properties(id_='chan-2'))
+
+    @patch('wazo_calld.plugins.calls.bus_consume.set_channel_id_var_sync')
+    def test_relay_bridge_participants_continues_after_direction_cache_error(
+        self, set_var
+    ):
+        self._given_bridge_with_participants(
+            self._make_channel('chan-1', 'PJSIP/abc-00000001'),
+            self._make_channel('chan-2', 'PJSIP/def-00000002'),
+        )
+        self.handler.notifier.call_updated.side_effect = None
+        self.services.make_call_from_channel.side_effect = lambda ari, channel: Mock(
+            id_=channel.id, direction='outbound'
+        )
+        set_var.side_effect = [ARINotFound(Mock(), Mock()), None]
+
+        self.handler._relay_channel_entered_bridge(self._bridge_entered_event())
+
+        self.handler.notifier.call_updated.assert_called_once()
+        call = self.handler.notifier.call_updated.call_args.args[0]
+        assert_that(call, has_properties(id_='chan-2', direction='internal'))
+
+    def _given_channel_variables(self, tenant_uuid='tenant-uuid'):
+        self.handler.ari.channels.getChannelVar.return_value = {'value': tenant_uuid}
+
+    def _ami_event(self, **fields):
+        return {'Uniqueid': 'chan-1', 'Channel': 'PJSIP/abc-00000001', **fields}
+
+    def _assert_partial_call_relayed(self, notifier_method):
+        notifier_method.assert_called_once()
+        call = notifier_method.call_args.args[0]
+        assert_that(
+            call,
+            has_properties(
+                id_='chan-1',
+                channel_name='PJSIP/abc-00000001',
+                tenant_uuid='tenant-uuid',
+            ),
+        )
+        self.handler.ari.channels.get.assert_not_called()
+
+    def test_relay_dtmf(self):
+        self._given_channel_variables()
+
+        self.handler._relay_dtmf(self._ami_event(Digit='1'))
+
+        self._assert_partial_call_relayed(self.handler.notifier.call_dtmf)
+
+    def test_channel_hold(self):
+        self._given_channel_variables()
+
+        self.handler._channel_hold(self._ami_event())
+
+        self._assert_partial_call_relayed(self.handler.notifier.call_hold)
+
+    def test_channel_unhold(self):
+        self._given_channel_variables()
+
+        self.handler._channel_unhold(self._ami_event())
+
+        self._assert_partial_call_relayed(self.handler.notifier.call_resume)
 
     @patch('wazo_calld.plugins.calls.bus_consume.recording')
     def test_attended_transfer_announces_recordings(self, mock_recording):

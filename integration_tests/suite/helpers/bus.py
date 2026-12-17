@@ -54,6 +54,7 @@ class BusClient(bus_helper.BusClient):
                 'data': {
                     'Event': 'Hold',
                     'Uniqueid': channel_id,
+                    'Channel': 'PJSIP/abcdef-00000001',
                 }
             },
             headers={
@@ -67,6 +68,7 @@ class BusClient(bus_helper.BusClient):
                 'data': {
                     'Event': 'Unhold',
                     'Uniqueid': channel_id,
+                    'Channel': 'PJSIP/abcdef-00000001',
                 }
             },
             headers={
@@ -127,6 +129,21 @@ class BusClient(bus_helper.BusClient):
             },
         )
 
+    def send_ami_bridge_enter_event(self, channel_id, bridge_id, bridge_num_channels):
+        self.send_event(
+            {
+                'data': {
+                    'Event': 'BridgeEnter',
+                    'Uniqueid': channel_id,
+                    'BridgeUniqueid': bridge_id,
+                    'BridgeNumChannels': bridge_num_channels,
+                },
+            },
+            headers={
+                'name': 'BridgeEnter',
+            },
+        )
+
     def send_ami_bridge_leave_event(self, channel_id, bridge_id, bridge_num_channels):
         self.send_event(
             {
@@ -181,6 +198,7 @@ class BusClient(bus_helper.BusClient):
                 'data': {
                     'Event': 'DTMFEnd',
                     'Uniqueid': channel_id,
+                    'Channel': 'PJSIP/abcdef-00000001',
                     'Digit': digit,
                 },
             },

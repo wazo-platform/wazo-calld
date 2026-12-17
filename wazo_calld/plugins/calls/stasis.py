@@ -1,10 +1,11 @@
-# Copyright 2016-2024 The Wazo Authors  (see the AUTHORS file)
+# Copyright 2016-2026 The Wazo Authors  (see the AUTHORS file)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import logging
 
 from wazo_calld.ari_ import DEFAULT_APPLICATION_NAME
 
+from .call import NON_CALL_CHANNEL_PREFIXES
 from .event import CallEvent, ConnectCallEvent, StartCallEvent
 from .exceptions import InvalidConnectCallEvent
 from .stat_sender import StatSender
@@ -134,8 +135,8 @@ class CallsStasis:
         channel_id = channel.id
         channel_info = event['channel']
         name = channel_info.get('name')
-        if name.startswith('Local/'):
-            logger.debug('Ignoring local channel hangup: %s', channel_id)
+        if name.startswith(NON_CALL_CHANNEL_PREFIXES):
+            logger.debug('Ignoring non-call channel hangup: %s', channel_id)
             return
         logger.debug('Relaying to bus: channel %s ended', channel_id)
         call = self.services.channel_destroyed_event(self.ari, event)

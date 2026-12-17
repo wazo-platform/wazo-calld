@@ -15,7 +15,7 @@ from wazo_calld.plugin_helpers import ami, recording
 from wazo_calld.plugin_helpers.ari_ import Channel, set_channel_id_var_sync
 from wazo_calld.plugin_helpers.exceptions import WazoAmidError
 
-from .call import Call
+from .call import NON_CALL_CHANNEL_PREFIXES, Call
 from .dnd_synchronizer import NOT_A_GROUP_MEMBER, group_member_interface
 from .exceptions import NoSuchCall
 
@@ -94,8 +94,8 @@ class CallsBusEventHandler:
 
     def _get_call_from_event(self, event, action):
         channel_id = event['Uniqueid']
-        if event['Channel'].startswith('Local/'):
-            logger.debug('Ignoring local channel %s: %s', action, channel_id)
+        if event['Channel'].startswith(NON_CALL_CHANNEL_PREFIXES):
+            logger.debug('Ignoring non-call channel %s: %s', action, channel_id)
             return None
         logger.debug('Relaying to bus: channel %s %s', channel_id, action)
         try:
@@ -141,7 +141,7 @@ class CallsBusEventHandler:
     def _relay_channel_answered(self, event):
         if event['ChannelStateDesc'] != 'Up':
             return
-        if event['Channel'].startswith('Local/'):
+        if event['Channel'].startswith(NON_CALL_CHANNEL_PREFIXES):
             return
         channel_id = event['Uniqueid']
         try:
@@ -160,9 +160,12 @@ class CallsBusEventHandler:
         logger.debug('sending stat for channel ended %s', channel_id)
         self.collectd.publish(ChannelEndedCollectdEvent())
 
-    def _partial_call_from_channel_id(self, channel_id):
-        channel = Channel(channel_id, self.ari)
+    def _partial_call_from_ami_event(self, event):
+        channel = Channel(
+            event['Uniqueid'], self.ari, snapshot={'name': event['Channel']}
+        )
         call = Call(channel.id)
+        call.channel_name = event['Channel']
         call.user_uuid = channel.user()
         call.tenant_uuid = channel.tenant_uuid()
         return call
@@ -172,7 +175,7 @@ class CallsBusEventHandler:
         logger.debug('marking channel %s on hold', channel_id)
         ami.set_variable_ami(self.ami, channel_id, 'XIVO_ON_HOLD', '1')
 
-        call = self._partial_call_from_channel_id(channel_id)
+        call = self._partial_call_from_ami_event(event)
         self.notifier.call_hold(call)
 
     def _channel_unhold(self, event):
@@ -180,7 +183,7 @@ class CallsBusEventHandler:
         logger.debug('marking channel %s not on hold', channel_id)
         ami.unset_variable_ami(self.ami, channel_id, 'XIVO_ON_HOLD')
 
-        call = self._partial_call_from_channel_id(channel_id)
+        call = self._partial_call_from_ami_event(event)
         self.notifier.call_resume(call)
 
     def _relay_user_missed_call(self, event):
@@ -199,7 +202,6 @@ class CallsBusEventHandler:
 
         payload = {
             'user_uuid': user_uuid,
-            'tenant_uuid': tenant_uuid,
             'caller_user_uuid': event['caller_user_uuid'] or None,
             'caller_id_name': event['caller_id_name'],
             'caller_id_number': event['caller_id_number'],
@@ -207,7 +209,7 @@ class CallsBusEventHandler:
             'conversation_id': event['conversation_id'],
             'reason': reason,
         }
-        self.notifier.user_missed_call(payload)
+        self.notifier.user_missed_call(payload, tenant_uuid, user_uuid)
 
     def _set_dial_echo_result(self, event):
         if event['UserEvent'] != 'dial_echo':
@@ -222,7 +224,7 @@ class CallsBusEventHandler:
         channel_id = event['Uniqueid']
         digit = event['Digit']
         logger.debug('Relaying to bus: channel %s DTMF digit %s', channel_id, digit)
-        call = self._partial_call_from_channel_id(channel_id)
+        call = self._partial_call_from_ami_event(event)
         self.notifier.call_dtmf(call, digit)
 
     def _set_conversation_direction_cache(self, channel_id, direction):
@@ -251,41 +253,7 @@ class CallsBusEventHandler:
             )
             return
 
-        try:
-            participant_channel_ids = self.ari.bridges.get(bridgeId=bridge_id).json[
-                'channels'
-            ]
-        except ARINotFound:
-            logger.debug('bridge %s not found', bridge_id)
-            return
-
-        participant_channels = []
-
-        for participant_channel_id in participant_channel_ids:
-            try:
-                channel = self.ari.channels.get(channelId=participant_channel_id)
-            except ARINotFound:
-                logger.debug('channel %s not found', participant_channel_id)
-                return
-            participant_channels.append(channel)
-
-        participant_channels = [
-            ch
-            for ch in participant_channels
-            if not ch.json['name'].startswith('Local/')
-        ]
-        if not participant_channels:
-            return
-
-        call_direction = self.services.conversation_direction_from_channels(
-            self.ari, [channel.id for channel in participant_channels]
-        )
-        for channel in participant_channels:
-            call = self.services.make_call_from_channel(self.ari, channel)
-            if call.direction != call_direction:
-                self._set_conversation_direction_cache(channel.id, call_direction)
-                call.direction = call_direction
-            self.notifier.call_updated(call)
+        self._relay_bridge_participants_updated(bridge_id)
 
     def _relay_channel_left_bridge(self, event):
         channel_id = event['Uniqueid']
@@ -303,6 +271,9 @@ class CallsBusEventHandler:
             'Relaying to bus: channel %s left bridge %s', channel_id, bridge_id
         )
 
+        self._relay_bridge_participants_updated(bridge_id)
+
+    def _relay_bridge_participants_updated(self, bridge_id):
         try:
             participant_channel_ids = self.ari.bridges.get(bridgeId=bridge_id).json[
                 'channels'
@@ -312,19 +283,23 @@ class CallsBusEventHandler:
             return
 
         participant_channels = []
+
         for participant_channel_id in participant_channel_ids:
             try:
                 channel = self.ari.channels.get(channelId=participant_channel_id)
             except ARINotFound:
-                logger.debug('channel %s not found', participant_channel_id)
-                return
-
+                logger.debug(
+                    '(bridge %s) channel %s not found',
+                    bridge_id,
+                    participant_channel_id,
+                )
+                continue
             participant_channels.append(channel)
 
         participant_channels = [
             ch
             for ch in participant_channels
-            if not ch.json['name'].startswith('Local/')
+            if not ch.json['name'].startswith(NON_CALL_CHANNEL_PREFIXES)
         ]
         if not participant_channels:
             return
@@ -333,11 +308,21 @@ class CallsBusEventHandler:
             self.ari, [channel.id for channel in participant_channels]
         )
         for channel in participant_channels:
-            call = self.services.make_call_from_channel(self.ari, channel)
-            if call.direction != call_direction:
-                self._set_conversation_direction_cache(channel.id, call_direction)
-                call.direction = call_direction
-            self.notifier.call_updated(call)
+            try:
+                call = self.services.make_call_from_channel(self.ari, channel)
+                if call.direction != call_direction:
+                    self._set_conversation_direction_cache(channel.id, call_direction)
+                    call.direction = call_direction
+                self.notifier.call_updated(call)
+            except ARINotFound:
+                logger.debug('channel %s hung up during the bridge relay', channel.id)
+            except Exception:
+                # relay is best-effort: one participant must not block the others
+                logger.exception(
+                    'Error trying to relay call_updated (id=%s, name=%s)',
+                    channel.id,
+                    channel.json['name'],
+                )
 
     def _mix_monitor_start(self, event):
         channel_id = event['Uniqueid']
